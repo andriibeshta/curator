@@ -1,0 +1,6 @@
+state/
+.dev-data/
+data/
+.env
+__pycache__/
+*.pyc

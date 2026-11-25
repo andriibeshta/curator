@@ -1,0 +1,9 @@
+state/
+.dev-data/
+.env
+.git/
+.github/
+tests/
+__pycache__/
+*.pyc
+*.md

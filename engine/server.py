@@ -1,0 +1,313 @@
+"""HTTP API and worker for the research engine service."""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__, db, pipeline
+from .config import (API_TOKEN, GRADER_BASE, GRADER_TOKEN, HOST, LDR_BASE, LDR_PASS,
+                     LDR_USER, LLM_BASE, LLM_KEY, PLANNER_MODEL, PORT, SYNTH_MODEL,
+                     RESEARCH_MODEL, RESEARCH_MODEL_PROVIDER, require_llm, secrets)
+from .formats import names as format_names
+from .llm import LLM
+from .research import Grader, Researcher
+
+TOKEN = API_TOKEN
+_RUNTIME: pipeline.Runtime | None = None
+_RUNTIME_LOCK = threading.Lock()
+
+
+def get_runtime() -> pipeline.Runtime:
+    global _RUNTIME
+    with _RUNTIME_LOCK:
+        if _RUNTIME is None:
+            require_llm()
+            s = secrets()
+            researcher = Researcher(LDR_BASE, s["LDR_USER"] or LDR_USER,
+                                    s["LDR_PASS"] or LDR_PASS,
+                                    provider=RESEARCH_MODEL_PROVIDER, model=RESEARCH_MODEL)
+            grader = Grader(GRADER_BASE, s["GRADER_TOKEN"] or GRADER_TOKEN)
+            planner = LLM(LLM_BASE, s["LLM_KEY"] or LLM_KEY, PLANNER_MODEL)
+            synth = LLM(LLM_BASE, s["LLM_KEY"] or LLM_KEY, SYNTH_MODEL)
+            _RUNTIME = pipeline.Runtime(researcher, grader, planner, synth)
+        return _RUNTIME
+
+
+class Worker:
+    def __init__(self) -> None:
+        self.q: queue.Queue[str] = queue.Queue()
+        self._stop = threading.Event()
+        self.threads: list[threading.Thread] = []
+        self.max_attempts = int(os.environ.get("ENGINE_JOB_ATTEMPTS", "2"))
+
+    def alive(self) -> bool:
+        return bool(self.threads) and all(t.is_alive() for t in self.threads)
+
+    def submit(self, job_id: str) -> None:
+        self.q.put(job_id)
+
+    def start(self) -> None:
+        count = max(1, int(os.environ.get("ENGINE_WORKER_THREADS", "1")))
+        for i in range(count):
+            t = threading.Thread(target=self.run, name=f"engine-worker-{i}", daemon=True)
+            self.threads.append(t)
+            t.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def run(self) -> None:
+        print(f"[worker] started ({threading.current_thread().name})", flush=True)
+        last_sweep = 0.0
+        while not self._stop.is_set():
+            try:
+                job_id = self.q.get(timeout=1)
+            except queue.Empty:
+                if time.time() - last_sweep > 30:
+                    last_sweep = time.time()
+                    self._sweep()
+                continue
+            self._execute(job_id)
+
+    def _sweep(self) -> None:
+        try:
+            for job in db.queued_jobs():
+                self.q.put(job["job_id"])
+        except Exception as e:  # noqa: BLE001
+            print(f"[worker] sweep failed: {type(e).__name__}: {e}", flush=True)
+
+    def _execute(self, job_id: str) -> None:
+        job = db.claim_job(job_id)
+        if not job:
+            return
+        project_id, kind, payload = job["project_id"], job["kind"], job.get("payload") or {}
+        print(f"[worker] {kind} {project_id}", flush=True)
+        try:
+            rt = get_runtime()
+            if kind == "scope":
+                pipeline.stage_scope(rt, project_id)
+            elif kind == "research":
+                pipeline.stage_research(rt, project_id)
+            elif kind == "synthesize":
+                pipeline.stage_synthesize(rt, project_id)
+            elif kind == "extend":
+                pipeline.stage_extend(rt, project_id, payload.get("instruction", ""))
+            else:
+                raise RuntimeError(f"unknown job kind {kind!r}")
+            db.update_job(job_id, status="done", finished_at=db.now(), error=None)
+            print(f"[worker] done {kind} {project_id}", flush=True)
+        except Exception as e:  # noqa: BLE001
+            error = f"{type(e).__name__}: {e}"
+            attempts = int(job.get("attempts") or 0)
+            print(f"[worker] FAIL {kind} {project_id}: {error}", flush=True)
+            if attempts < self.max_attempts:
+                db.update_job(job_id, status="queued", error=error, started_at=None)
+                time.sleep(2)
+                self.q.put(job_id)
+            else:
+                db.update_job(job_id, status="failed", finished_at=db.now(), error=error)
+                db.update_project(project_id, status="failed", stage=f"{kind} failed",
+                                  error=error[:500])
+
+
+WORKER = Worker()
+
+
+def _now_ts() -> str:
+    return db.now()
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "research-engine/" + __version__
+
+    # -- helpers -------------------------------------------------------
+    def _auth(self) -> bool:
+        if not TOKEN:
+            # No token configured: allow loopback only, never a remote caller.
+            return self.client_address[0] in ("127.0.0.1", "::1")
+        header = self.headers.get("Authorization", "")
+        return header == f"Bearer {TOKEN}"
+
+    def _send(self, code: int, body, content_type: str = "application/json") -> None:
+        if not isinstance(body, (bytes, bytearray)):
+            body = json.dumps(body, indent=1).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _route(self):
+        return urlparse(self.path)
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if not length:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def log_message(self, fmt, *args):  # quieter access log
+        return
+
+    # -- GET -----------------------------------------------------------
+    def do_GET(self) -> None:
+        u = self._route()
+        p = u.path
+        # Health is unauthenticated: the container's own healthcheck has no token.
+        if p == "/health/live":
+            return self._send(200, {"ok": True, "service": "research-engine"})
+        if p == "/health/ready":
+            try:
+                db.conn().execute("SELECT 1")
+            except Exception as e:  # noqa: BLE001
+                return self._send(503, {"ok": False, "error": f"db: {type(e).__name__}"})
+            if not WORKER.alive():
+                return self._send(503, {"ok": False, "error": "worker unavailable"})
+            return self._send(200, {"ok": True, "service": "research-engine",
+                                    "db": "ok", "worker": "ok"})
+        if not self._auth():
+            return self._send(401, {"error": "unauthorized"})
+        if p == "/v1/formats":
+            return self._send(200, {"formats": format_names()})
+        if p == "/v1/projects":
+            return self._send(200, {"projects": db.list_projects()})
+        if p.startswith("/v1/projects/"):
+            parts = p[len("/v1/projects/"):].strip("/").split("/")
+            project_id = parts[0]
+            project = db.get_project(project_id)
+            if not project:
+                return self._send(404, {"error": "project not found"})
+            if len(parts) == 1:
+                project["progress"] = pipeline.progress(project_id)
+                project["recent_jobs"] = db.jobs_for_project(project_id)
+                return self._send(200, project)
+            if parts[1] == "wait":
+                qs = parse_qs(u.query)
+                after = (qs.get("after", [""])[0] or "")
+                timeout = min(300, int(qs.get("timeout", ["240"])[0] or 240))
+                deadline = time.time() + timeout
+                while time.time() < deadline:
+                    project = db.get_project(project_id)
+                    if not project:
+                        return self._send(404, {"error": "project not found"})
+                    if not after or project["updated_at"] != after:
+                        break
+                    time.sleep(2)
+                project["progress"] = pipeline.progress(project_id)
+                return self._send(200, project)
+            if parts[1] == "paper":
+                qs = parse_qs(u.query)
+                version = int(qs["version"][0]) if qs.get("version") else None
+                paper = db.get_paper(project_id, version)
+                if not paper:
+                    return self._send(404, {"error": "no paper yet"})
+                text = Path(paper["path"]).read_text()
+                return self._send(200, {"project_id": project_id,
+                                        "version": paper["version"],
+                                        "meta": paper["meta"],
+                                        "path": paper["path"],
+                                        "content": text})
+            if parts[1] == "questions":
+                return self._send(200, {"questions": db.list_questions(project_id),
+                                        "runs": db.list_runs(project_id)})
+        return self._send(404, {"error": "not found"})
+
+    # -- POST ----------------------------------------------------------
+    def do_POST(self) -> None:
+        if not self._auth():
+            return self._send(401, {"error": "unauthorized"})
+        p = self._route().path
+        body = self._body()
+        try:
+            if p == "/v1/projects":
+                topic = str(body.get("topic") or "").strip()
+                fmt = str(body.get("format") or "briefing_v1")
+                if not topic:
+                    return self._send(400, {"error": "topic required"})
+                if fmt not in format_names():
+                    return self._send(400, {"error": f"unknown format {fmt!r}",
+                                            "formats": format_names()})
+                project = db.create_project(topic, fmt)
+                job_id = db.add_job(project["project_id"], "scope")
+                WORKER.submit(job_id)
+                return self._send(201, {"project": project})
+            if p.startswith("/v1/projects/"):
+                parts = p[len("/v1/projects/"):].strip("/").split("/")
+                project_id = parts[0]
+                project = db.get_project(project_id)
+                if not project:
+                    return self._send(404, {"error": "project not found"})
+                action = parts[1] if len(parts) > 1 else ""
+                if action == "approve":
+                    if project["status"] != "awaiting_approval":
+                        return self._send(409, {"error": f"project is {project['status']}"})
+                    job_id = db.add_job(project_id, "research")
+                    WORKER.submit(job_id)
+                    db.update_project(project_id, status="researching", stage="approved")
+                    return self._send(202, {"job_id": job_id, "status": "researching"})
+                if action == "extend":
+                    instruction = str(body.get("instruction") or "").strip()
+                    if not instruction:
+                        return self._send(400, {"error": "instruction required"})
+                    job_id = db.add_job(project_id, "extend", {"instruction": instruction})
+                    WORKER.submit(job_id)
+                    return self._send(202, {"job_id": job_id, "status": "extending"})
+                if action == "synthesize":
+                    job_id = db.add_job(project_id, "synthesize")
+                    WORKER.submit(job_id)
+                    db.update_project(project_id, status="synthesizing",
+                                      stage="synthesize queued")
+                    return self._send(202, {"job_id": job_id})
+                if action == "research":
+                    requeued = pipeline.requeue_failed(project_id)
+                    job_id = db.add_job(project_id, "research")
+                    WORKER.submit(job_id)
+                    db.update_project(project_id, status="researching",
+                                      stage=f"re-research queued ({requeued} questions)")
+                    return self._send(202, {"job_id": job_id, "requeued": requeued})
+                if action == "cancel":
+                    stopped = db.cancel_project_jobs(project_id)
+                    db.update_project(project_id, status="cancelled", stage="cancelled")
+                    return self._send(200, {"status": "cancelled", "jobs_cancelled": stopped})
+        except Exception as e:  # noqa: BLE001
+            return self._send(400, {"error": f"{type(e).__name__}: {e}"})
+        return self._send(404, {"error": "not found"})
+
+
+def main() -> None:
+    if not TOKEN and HOST not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(
+            "ENGINE_API_TOKEN must be set when binding a non-loopback address "
+            f"(ENGINE_HOST={HOST}); refusing to expose an unauthenticated service"
+        )
+    db.init_db()
+    recovered = db.recover_stale_jobs()
+    if recovered:
+        print(f"[startup] re-queued {recovered} stale job(s)", flush=True)
+    WORKER.start()
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    print(f"research-engine {__version__} on {HOST}:{PORT}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("shutting down", flush=True)
+    finally:
+        WORKER.stop()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

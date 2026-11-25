@@ -1,0 +1,41 @@
+name: research-engine
+
+services:
+  research-engine:
+    image: research-engine:${ENGINE_IMAGE:-latest}
+    restart: unless-stopped
+    user: "${ENGINE_UID:-1000}:${ENGINE_GID:-1000}"
+    env_file: .env
+    environment:
+      ENGINE_DATA_DIR: /data
+      ENGINE_HOST: 0.0.0.0
+      ENGINE_PORT: 9132
+    ports:
+      # Loopback by default. Set ENGINE_BIND_IP=0.0.0.0 to expose it,
+      # and only with ENGINE_API_TOKEN set.
+      - "${ENGINE_BIND_IP:-127.0.0.1}:${ENGINE_PUBLISH_PORT:-9132}:9132"
+    volumes:
+      - "./state:/data"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9132/health/ready', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

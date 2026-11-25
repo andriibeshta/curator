@@ -1,0 +1,135 @@
+"""Configuration for the research engine (environment-first).
+
+Every value comes from the environment. Defaults assume a local LDR instance
+and a local OpenAI-compatible endpoint; nothing here is host-specific.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+
+def _first(*names: str, default: str = "") -> str:
+    """First non-empty environment variable among ``names``."""
+    for name in names:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return default
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+# --- storage -----------------------------------------------------------------
+DATA_DIR = Path(os.environ.get("ENGINE_DATA_DIR", "./data")).expanduser()
+DB_PATH = DATA_DIR / "engine.db"
+PROJECTS_DIR = DATA_DIR / "projects"
+
+# --- HTTP service ------------------------------------------------------------
+HOST = os.environ.get("ENGINE_HOST", "127.0.0.1")
+PORT = _int("ENGINE_PORT", 9132)
+API_TOKEN = os.environ.get("ENGINE_API_TOKEN", "")
+
+# --- Local Deep Research -----------------------------------------------------
+LDR_BASE = os.environ.get("LDR_BASE", "http://127.0.0.1:5000").rstrip("/")
+LDR_USER = os.environ.get("LDR_USER", "")
+LDR_PASS = os.environ.get("LDR_PASS", "")
+
+# --- Grader service (optional) ----------------------------------------------
+GRADER_BASE = os.environ.get("GRADER_BASE", "http://127.0.0.1:9131").rstrip("/")
+GRADER_TOKEN = os.environ.get("GRADER_TOKEN", "")
+
+# --- LLM (any OpenAI-compatible endpoint) ------------------------------------
+# DEEPSEEK_* are accepted as aliases for existing deployments.
+LLM_BASE = _first("ENGINE_LLM_BASE", "DEEPSEEK_BASE", default="").rstrip("/")
+LLM_KEY = _first("ENGINE_LLM_API_KEY", "DEEPSEEK_API_KEY")
+PLANNER_MODEL = _first("ENGINE_PLANNER_MODEL")
+SYNTH_MODEL = _first("ENGINE_SYNTH_MODEL")
+
+# --- Planning / research budget ---------------------------------------------
+MAX_THEMES = _int("ENGINE_MAX_THEMES", 6)
+MAX_QUESTIONS = _int("ENGINE_MAX_QUESTIONS", 12)
+MAX_DEEP = _int("ENGINE_MAX_DEEP", 4)
+GRADE_THRESHOLD = _float("ENGINE_GRADE_THRESHOLD", 5.0)
+RETRY_ON_LOW_GRADE = _int("ENGINE_RETRY_ON_LOW_GRADE", 1)
+RUN_TIMEOUT_MIN = _float("ENGINE_RUN_TIMEOUT_MIN", 60)
+
+# Optional per-request override of LDR's research model.
+RESEARCH_MODEL_PROVIDER = os.environ.get("ENGINE_RESEARCH_PROVIDER", "")
+RESEARCH_MODEL = os.environ.get("ENGINE_RESEARCH_MODEL", "")
+
+# Rough per-paper seconds used only to seed the plan estimate.
+SECONDS_PER_PAPER = {"quick": 90, "standard": 300, "deep": 700, "paper": 600}
+SYNTH_OVERHEAD_S = 120
+
+CONFIG_FILE = os.environ.get("ENGINE_CONFIG", "")
+
+# Optional dotenv file for local runs; containers use real environment variables.
+ENV_FILE = os.environ.get("ENGINE_ENV_FILE", "")
+
+
+def secrets() -> dict:
+    """Resolve credentials from the environment, optionally seeded by a dotenv file."""
+    out = {
+        "LDR_USER": LDR_USER,
+        "LDR_PASS": LDR_PASS,
+        "LLM_KEY": LLM_KEY,
+        "GRADER_TOKEN": GRADER_TOKEN,
+    }
+    if ENV_FILE and any(not v for v in out.values()):
+        env_path = Path(os.path.expanduser(ENV_FILE))
+        if env_path.is_file():
+            for line in env_path.read_text().splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                key = key.strip()
+                if key in out and not out[key]:
+                    out[key] = value.strip().strip('"').strip("'")
+
+    if not out["GRADER_TOKEN"]:
+        token_file = os.environ.get("ENGINE_GRADER_TOKEN_FILE", "").strip()
+        if token_file:
+            p = Path(os.path.expanduser(token_file))
+            if p.is_file():
+                out["GRADER_TOKEN"] = p.read_text().strip()
+    return out
+
+
+def require_llm() -> None:
+    """Fail with an actionable message rather than an opaque API error."""
+    missing = [name for name, value in (
+        ("ENGINE_LLM_BASE", LLM_BASE),
+        ("ENGINE_LLM_API_KEY", LLM_KEY),
+        ("ENGINE_PLANNER_MODEL", PLANNER_MODEL),
+        ("ENGINE_SYNTH_MODEL", SYNTH_MODEL),
+    ) if not value]
+    if missing:
+        raise RuntimeError(
+            "LLM is not configured; set " + ", ".join(missing)
+            + " (any OpenAI-compatible endpoint works)"
+        )
+
+
+def load_overrides() -> dict:
+    if CONFIG_FILE:
+        try:
+            return json.loads(Path(CONFIG_FILE).read_text())
+        except (OSError, ValueError):
+            return {}
+    return {}
