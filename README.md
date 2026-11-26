@@ -226,7 +226,7 @@ $CURATOR_DATA_DIR/
     paper.meta.json                     estimate, counts, grade rollup
 ```
 
-Nothing is deleted: failed attempts, unusable reports and cancelled projects stay queryable.
+Reports, papers, failed attempts and cancelled projects are never deleted — every attempt stays queryable for audit. Theme and question rows are replaced when a plan is rebuilt (`extend`, re-scope), and `paper.vN.md` keeps every published version.
 
 ## Reliability and performance
 
@@ -258,7 +258,7 @@ python3 -m unittest discover -s tests -t . -v
 ## Security notes
 
 - Binds to `127.0.0.1` by default; binding wider **requires** `CURATOR_API_TOKEN`, and the service refuses to start otherwise.
-- The container is `read_only`, drops all capabilities, runs as UID 1000 (`CURATOR_UID`/`CURATOR_GID` to match your state volume), and holds no credentials in the image.
+- The container is `read_only`, drops all capabilities, runs as UID 1000 by default (`CURATOR_UID`/`CURATOR_GID` to match your state volume), and holds no credentials in the image.
 - Secrets come from the environment (`.env`, mode 600); nothing is baked into layers or committed.
 - Report text is untrusted input: it is quoted as evidence, never executed, and never allowed to drive host actions.
 
