@@ -90,7 +90,8 @@ class Worker:
         project_id, kind, payload = job["project_id"], job["kind"], job.get("payload") or {}
         print(f"[worker] {kind} {project_id}", flush=True)
         try:
-            rt = get_runtime()
+            # Bind the runtime to this project's per-request LLM selection, if any.
+            rt = pipeline.runtime_for_project(get_runtime(), db.get_project(project_id))
             if kind == "scope":
                 pipeline.stage_scope(rt, project_id)
             elif kind == "research":
@@ -240,7 +241,11 @@ class Handler(BaseHTTPRequestHandler):
                 if fmt not in format_names():
                     return self._send(400, {"error": f"unknown format {fmt!r}",
                                             "formats": format_names()})
-                project = db.create_project(topic, fmt)
+                selection, sel_error = pipeline.validate_selection(get_runtime(), body.get("llm"))
+                if sel_error:
+                    return self._send(400, {"error": sel_error,
+                                            "llm_legs": list(pipeline.SELECTION_LEGS)})
+                project = db.create_project(topic, fmt, llm=selection)
                 job_id = db.add_job(project["project_id"], "scope")
                 WORKER.submit(job_id)
                 return self._send(201, {"project": project})
@@ -251,6 +256,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not project:
                     return self._send(404, {"error": "project not found"})
                 action = parts[1] if len(parts) > 1 else ""
+                # Re-pin the LLM selection on any follow-up action (e.g. re-synthesize
+                # a finished project with a stronger model); it persists on the project.
+                if action in ("approve", "research", "synthesize", "extend") \
+                        and body.get("llm") is not None:
+                    selection, sel_error = pipeline.validate_selection(get_runtime(), body.get("llm"))
+                    if sel_error:
+                        return self._send(400, {"error": sel_error})
+                    db.update_project(project_id, llm=selection)
+                    project = db.get_project(project_id) or project
                 if action == "approve":
                     if project["status"] != "awaiting_approval":
                         return self._send(409, {"error": f"project is {project['status']}"})

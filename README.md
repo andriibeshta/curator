@@ -99,7 +99,7 @@ Everything is environment-driven; no host-specific defaults.
 | `ENGINE_RETRY_ON_LOW_GRADE` | `1` | retries per question |
 | `ENGINE_RUN_TIMEOUT_MIN` | `60` | a research run older than this is terminated and retried |
 | `ENGINE_PROBE_TIMEOUT_MIN` | `8` | scoping probe budget; expired probes are terminated and recorded |
-| `ENGINE_RESEARCH_PROVIDER` / `_MODEL` | — | optional per-request LDR model override (main call only) |
+| `ENGINE_RESEARCH_PROVIDER` / `_MODEL` | — | deployment-wide default for the LDR research model (per-project `llm` overrides it) |
 | `ENGINE_BIND_IP` / `ENGINE_PUBLISH_PORT` | `127.0.0.1` / `9132` | compose port binding |
 | `ENGINE_SHARED_NETWORK` | — | attach to an existing Docker network (see `docker-compose.shared-network.yml`) |
 
@@ -107,7 +107,7 @@ Everything is environment-driven; no host-specific defaults.
 
 | Method | Path | Purpose |
 |---|---|---|
-| `POST` | `/v1/projects` | `{topic, format}` -> project + scope job |
+| `POST` | `/v1/projects` | `{topic, format, llm?}` -> project + scope job |
 | `GET` | `/v1/projects` | list |
 | `GET` | `/v1/projects/{id}` | status, stage, plan, estimate, progress |
 | `GET` | `/v1/projects/{id}/wait?timeout=240&after=...` | long-poll until a change |
@@ -122,6 +122,41 @@ Everything is environment-driven; no host-specific defaults.
 
 Project status: `new -> scoping -> planning -> awaiting_approval -> researching
 -> synthesizing -> done | partial | failed | cancelled`.
+
+### Per-request model selection
+
+Two different models do two different jobs, and both can be pinned per request:
+
+- **`research`** — the model LDR uses to write each paper (any provider/model pair
+  LDR knows; local endpoints included).
+- **`synth`** — the model this service uses for theme sections and the merge.
+- **`planner`** — optional; keeps its own model and inherits `synth`'s endpoint
+  unless set explicitly.
+
+```jsonc
+POST /v1/projects
+{
+  "topic": "…",
+  "format": "briefing_v1",
+  "llm": {
+    "research": {"provider": "deepseek", "model": "deepseek-v4-flash"},
+    "synth":    {"provider": "deepseek", "model": "deepseek-v4-pro"}
+  }
+}
+```
+
+Omit `llm` to inherit the deployment defaults (`ENGINE_RESEARCH_PROVIDER/_MODEL`,
+`ENGINE_PLANNER_MODEL`, `ENGINE_SYNTH_MODEL`). The selection is stored on the
+project, applied to every stage, and echoed by `GET /v1/projects/{id}`; send
+`llm` again on `/synthesize`, `/extend`, `/research` or `/approve` to re-pin it
+(e.g. rebuild a finished paper on a stronger model).
+
+Providers other than the service's own `ENGINE_LLM_BASE` endpoint are resolved
+from LDR's settings by convention (`llm.<provider>.url`, `llm.<provider>.api_key`),
+so no extra keys are needed here. Local providers are reachability-checked at
+request time: a powered-off model host returns `400` instead of queueing a job
+that can only hang. Invalid keys, empty legs and unknown providers are rejected
+up front.
 
 ## How it behaves
 

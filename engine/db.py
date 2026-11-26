@@ -52,6 +52,7 @@ def init_db() -> None:
           scope_json TEXT,
           plan_json TEXT,
           estimate_json TEXT,
+          llm_json TEXT,
           error TEXT,
           paper_version INTEGER NOT NULL DEFAULT 0,
           created_at TEXT NOT NULL,
@@ -120,6 +121,12 @@ def init_db() -> None:
           PRIMARY KEY (project_id, version)
         );
         """)
+    # Additive migration: databases created before per-request LLM selection
+    # have no llm_json column. Never destructive, safe to run on every start.
+    with conn() as c:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(projects)")}
+        if "llm_json" not in cols:
+            c.execute("ALTER TABLE projects ADD COLUMN llm_json TEXT")
 
 
 def _row(row) -> dict | None:
@@ -137,14 +144,15 @@ def _loads(value, default):
 # Projects
 # ---------------------------------------------------------------------------
 
-def create_project(topic: str, fmt: str, *, project_id: str | None = None) -> dict:
+def create_project(topic: str, fmt: str, *, project_id: str | None = None,
+                   llm: dict | None = None) -> dict:
     pid = project_id or new_id("prj")
     ts = now()
     with conn() as c:
         c.execute(
-            "INSERT INTO projects (project_id, topic, format, status, stage, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?)",
-            (pid, topic, fmt, "new", "created", ts, ts),
+            "INSERT INTO projects (project_id, topic, format, status, stage, llm_json, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?)",
+            (pid, topic, fmt, "new", "created", json.dumps(llm) if llm else None, ts, ts),
         )
     return get_project(pid)
 
@@ -155,7 +163,7 @@ def get_project(project_id: str) -> dict | None:
     p = _row(row)
     if not p:
         return None
-    for key in ("scope_json", "plan_json", "estimate_json"):
+    for key in ("scope_json", "plan_json", "estimate_json", "llm_json"):
         p[key.replace("_json", "")] = _loads(p.pop(key), None)
     return p
 
@@ -163,7 +171,7 @@ def get_project(project_id: str) -> dict | None:
 def update_project(project_id: str, **fields) -> None:
     if not fields:
         return
-    for key in ("plan", "estimate", "scope"):
+    for key in ("plan", "estimate", "scope", "llm"):
         if key in fields:
             fields[f"{key}_json"] = json.dumps(fields.pop(key))
     fields["updated_at"] = now()

@@ -5,6 +5,7 @@ where it stopped instead of starting over.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -14,9 +15,10 @@ from pathlib import Path
 import requests
 
 from . import db, planning, synthesis
-from .config import (GRADE_THRESHOLD, PROBE_TIMEOUT_MIN, PROJECTS_DIR, RESEARCH_MODEL_PROVIDER,
-                     RETRY_ON_LOW_GRADE, RUN_TIMEOUT_MIN)
+from .config import (GRADE_THRESHOLD, PROBE_TIMEOUT_MIN, PROJECTS_DIR, RETRY_ON_LOW_GRADE,
+                     RUN_TIMEOUT_MIN, is_local_provider, llm_endpoint, probe_base)
 from .formats import get as get_format
+from .llm import LLM
 from .research import (Grader, Researcher, count_sources, is_usable, params_for,
                        report_text)
 
@@ -31,6 +33,8 @@ class Runtime:
         self.grader = grader
         self.planner = planner
         self.synth = synth
+        # Set properly by ensure_llm(); conservative default for estimate().
+        self.profile = "local"
         PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
 
     def dir(self, project_id: str) -> Path:
@@ -40,22 +44,135 @@ class Runtime:
         return d
 
 
-def ensure_llm(rt: "Runtime") -> None:
-    """Make sure LDR's global model is actually resident before we spend time.
+SELECTION_LEGS = ("research", "synth", "planner")
 
-    LDR's per-request model override does not cover pipeline stages such as the
-    relevance filter, so a dead local LLM leg hangs every research run.
+
+def _effective_research_model(rt: "Runtime") -> tuple[str, str]:
+    """Provider/model LDR will use for this runtime's research runs.
+
+    A per-request override on the Researcher wins over LDR's global setting —
+    LDR applies the override to the whole run, not just its main call.
     """
     settings = rt.researcher.client.settings()
-    provider = str(settings.get("llm.provider") or "").lower()
-    local_override = RESEARCH_MODEL_PROVIDER.lower() in ("lmstudio", "llamacpp", "ollama", "local")
-    rt.profile = "local" if (local_override or (not RESEARCH_MODEL_PROVIDER
-                                                and provider == "lmstudio")) else "fast"
+    provider = str(rt.researcher.provider or settings.get("llm.provider") or "").lower()
+    model = str(rt.researcher.model or settings.get("llm.model") or "")
+    return provider, model
+
+
+def _local_endpoint_error(provider: str, base: str) -> str | None:
+    """Fail fast when a local endpoint is down instead of hanging the job."""
+    probe = probe_base(base)
+    errors: list[str] = []
+    for path in ("/models", "/api/v1/models"):
+        try:
+            r = requests.get(f"{probe}{path}", timeout=4)
+        except requests.RequestException as exc:
+            errors.append(f"{path}: {type(exc).__name__}")
+            continue
+        if r.status_code < 500:
+            return None
+    detail = "; ".join(errors) or "no usable response"
+    return (f"local provider {provider!r} at {probe} is unreachable ({detail}); "
+            f"start that model host or choose a hosted provider")
+
+
+def validate_selection(rt: "Runtime", selection) -> tuple[dict | None, str | None]:
+    """Normalise and validate a per-request LLM selection.
+
+    Shape: {"research": {"provider", "model"}, "synth": {...}, "planner": {...}}
+    ``research`` drives LDR (which model writes each paper), ``synth`` drives this
+    service's own planning + synthesis calls, ``planner`` overrides just the
+    planner. Every leg accepts ``provider`` and/or ``model``. Returns
+    ``(normalised, error)``.
+    """
+    if selection is None:
+        return None, None
+    if not isinstance(selection, dict):
+        return None, ("llm must be an object, e.g. "
+                      '{"research": {"provider": "deepseek", "model": "deepseek-v4-pro"}}')
+    unknown = sorted(set(selection) - set(SELECTION_LEGS))
+    if unknown:
+        return None, (f"unknown llm key(s): {', '.join(unknown)} "
+                      f"(allowed: {', '.join(SELECTION_LEGS)})")
+    settings = rt.researcher.client.settings()
+    normalized: dict = {}
+    for leg in SELECTION_LEGS:
+        spec = selection.get(leg)
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            return None, f"llm.{leg} must be an object with provider and/or model"
+        provider = str(spec.get("provider") or "").strip().lower()
+        model = str(spec.get("model") or "").strip()
+        if not provider and not model:
+            return None, f"llm.{leg} needs a provider and/or model"
+        if provider:
+            base, _key = llm_endpoint(provider, settings)
+            if not base:
+                return None, (f"provider {provider!r} has no endpoint configured "
+                              f"(looked for llm.{provider}.url in LDR settings)")
+            if is_local_provider(provider):
+                err = _local_endpoint_error(provider, base)
+                if err:
+                    return None, err
+        normalized[leg] = {k: v for k, v in
+                           (("provider", provider), ("model", model)) if v}
+    return normalized or None, None
+
+
+def _llm_for(rt: "Runtime", spec: dict, *, default) -> "LLM":
+    """Build the planner/synth LLM for a selection leg, reusing ``default`` if equal."""
+    provider = str(spec.get("provider") or "").strip().lower()
+    model = str(spec.get("model") or getattr(default, "model", "") or "").strip()
+    base, key = llm_endpoint(provider, rt.researcher.client.settings())
+    if not base:
+        raise RuntimeError(f"provider {provider!r} has no endpoint configured")
+    if base == default.base and model == default.model:
+        return default
+    return LLM(base, key, model, timeout=getattr(default, "timeout", 300.0))
+
+
+def runtime_for_project(rt: "Runtime", project: dict | None) -> "Runtime":
+    """Runtime bound to a project's per-request LLM selection, else ``rt`` itself."""
+    selection = (project or {}).get("llm") or {}
+    if not isinstance(selection, dict) or not selection:
+        return rt
+    researcher = rt.researcher
+    research = selection.get("research") or {}
+    if research.get("provider") or research.get("model"):
+        # Share the live LDR session; only the provider/model pair changes.
+        researcher = copy.copy(rt.researcher)
+        if research.get("provider"):
+            researcher.provider = research["provider"]
+        if research.get("model"):
+            researcher.model = research["model"]
+    synth_spec = selection.get("synth") or {}
+    # A planner leg is independent: it keeps its own purpose-built model and only
+    # inherits the endpoint when the caller asked for a different provider.
+    planner_spec = dict(selection.get("planner") or {})
+    if synth_spec.get("provider") and not planner_spec.get("provider"):
+        planner_spec["provider"] = synth_spec["provider"]
+    synth_llm = _llm_for(rt, synth_spec, default=rt.synth) if synth_spec else rt.synth
+    planner_llm = _llm_for(rt, planner_spec, default=rt.planner) if planner_spec else rt.planner
+    if researcher is rt.researcher and synth_llm is rt.synth and planner_llm is rt.planner:
+        return rt
+    return Runtime(researcher, rt.grader, planner_llm, synth_llm)
+
+
+def ensure_llm(rt: "Runtime") -> None:
+    """Make sure the research model is actually usable before we spend time.
+
+    The effective model is the per-request override when one is set, LDR's global
+    setting otherwise. A local model that is not resident hangs every run until
+    timeout, so check it — and try to load it — up front.
+    """
+    settings = rt.researcher.client.settings()
+    provider, model = _effective_research_model(rt)
+    rt.profile = "local" if is_local_provider(provider) else "fast"
     if provider != "lmstudio":
         return
     url = str(settings.get("llm.lmstudio.url") or "http://127.0.0.1:1234/v1")
-    base = re.sub(r"/v1/?$", "", url.rstrip("/"))
-    model = str(settings.get("llm.model") or "")
+    base = probe_base(url)
     try:
         models = requests.get(f"{base}/api/v1/models", timeout=10).json().get("models", [])
     except Exception as e:  # noqa: BLE001

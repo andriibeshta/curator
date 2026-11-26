@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -59,6 +60,60 @@ LLM_BASE = _first("ENGINE_LLM_BASE", "DEEPSEEK_BASE", default="").rstrip("/")
 LLM_KEY = _first("ENGINE_LLM_API_KEY", "DEEPSEEK_API_KEY")
 PLANNER_MODEL = _first("ENGINE_PLANNER_MODEL")
 SYNTH_MODEL = _first("ENGINE_SYNTH_MODEL")
+
+# Provider names that mean "the local OpenAI-compatible endpoint".
+LOCAL_PROVIDERS = ("lmstudio", "llamacpp", "llama.cpp", "ollama", "local")
+# The provider ENGINE_LLM_BASE/ENGINE_LLM_API_KEY represent.
+DEFAULT_PROVIDER = "deepseek"
+
+
+def is_local_provider(provider: str) -> bool:
+    return (provider or "").strip().lower() in LOCAL_PROVIDERS
+
+
+def normalize_provider(provider: str) -> str:
+    """Canonical lowercase provider name; 'local' means LM Studio here."""
+    p = (provider or "").strip().lower()
+    if p in ("", "default"):
+        return DEFAULT_PROVIDER
+    if p in ("local", "llama.cpp"):
+        return "lmstudio" if p == "local" else "llamacpp"
+    return p
+
+
+def llm_endpoint(provider: str, settings: dict) -> tuple[str, str]:
+    """Resolve ``(base_url, api_key)`` for a provider name.
+
+    ``deepseek`` (the default) uses the service's own ENGINE_LLM_BASE /
+    ENGINE_LLM_API_KEY. Every other provider is resolved from LDR's settings by
+    convention — ``llm.<provider>.url`` and ``llm.<provider>.api_key`` — so a
+    model can be pinned per request to any endpoint LDR already knows about
+    without adding keys to this service. Returns ``("", "")`` when the provider
+    has no configured endpoint.
+    """
+    p = normalize_provider(provider)
+    if p == DEFAULT_PROVIDER:
+        return LLM_BASE, LLM_KEY
+    url = ""
+    key = ""
+    for url_key in (f"llm.{p}.url", f"llm.{p}.base_url", f"llm.{p}.endpoint"):
+        url = str(settings.get(url_key) or "").strip()
+        if url:
+            break
+    for key_key in (f"llm.{p}.api_key", f"llm.{p}.key"):
+        key = str(settings.get(key_key) or "").strip()
+        if key:
+            break
+    if not url:
+        return "", ""
+    if not key:
+        key = "lm-studio" if p in ("lmstudio", "llamacpp", "ollama") else "not-needed"
+    return url.rstrip("/"), key
+
+
+def probe_base(url: str) -> str:
+    """Endpoint without a trailing /v1 — where /models and /api/v1 live."""
+    return re.sub(r"/v1/?$", "", (url or "").rstrip("/"))
 
 # --- Planning / research budget ---------------------------------------------
 MAX_THEMES = _int("ENGINE_MAX_THEMES", 6)
