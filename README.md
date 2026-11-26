@@ -14,7 +14,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** running in Docker behind a bearer token on a private network (`:9132`). Eight projects so far: three finished papers (two of them at `v2`/`v3`), one failure, four cancelled smoke tests. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
+**Status:** running in Docker behind a bearer token on a private network (`:9132`). Nine projects so far: three finished papers (at `v1`, `v2` and `v3`), one failure, five cancelled smoke tests. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
 
 ## Architecture
 
@@ -38,7 +38,7 @@ topic
         paper v1 … vN in SQLite + markdown on disk
                   │
                   ▼
-        HTTP API · client CLI · Hermes tooling
+        HTTP API · client CLI · agent tooling
 ```
 
 - **LDR is the only source of search.** Curator never scrapes; it submits questions and judges what comes back.
