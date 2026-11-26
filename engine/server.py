@@ -288,6 +288,7 @@ class Handler(BaseHTTPRequestHandler):
                     if project["status"] in ("done", "partial", "failed", "cancelled"):
                         return self._send(409, {"error": f"project is {project['status']}"})
                     stopped = db.cancel_project_jobs(project_id)
+                    stopped += pipeline.cancel_open_runs(get_runtime(), project_id)
                     db.update_project(project_id, status="cancelled", stage="cancelled")
                     return self._send(200, {"status": "cancelled", "jobs_cancelled": stopped})
         except Exception as e:  # noqa: BLE001

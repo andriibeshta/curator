@@ -192,6 +192,22 @@ def _reset_orphan_questions(project_id: str) -> None:
             db.update_question(project_id, q["qid"], status="pending")
 
 
+def cancel_open_runs(rt: "Runtime", project_id: str) -> int:
+    """Terminate and close in-flight research runs for a cancelled project."""
+    closed = 0
+    for run in db.open_runs(project_id):
+        rid = run.get("research_id")
+        if rid:
+            try:
+                rt.researcher.terminate(rid)
+            except Exception:  # noqa: BLE001 - best effort, still close the row
+                pass
+        db.update_run(run["run_id"], status="cancelled", finished_at=db.now(),
+                      error="project cancelled")
+        closed += 1
+    return closed
+
+
 def _cancelled(project_id: str) -> bool:
     project = db.get_project(project_id)
     return bool(project) and project.get("status") == "cancelled"
@@ -199,6 +215,7 @@ def _cancelled(project_id: str) -> bool:
 
 def stage_research(rt: Runtime, project_id: str) -> None:
     if _cancelled(project_id):
+        cancel_open_runs(rt, project_id)
         return
     db.update_project(project_id, status="researching", stage="checking the research LLM")
     ensure_llm(rt)
@@ -227,6 +244,7 @@ def stage_research(rt: Runtime, project_id: str) -> None:
 
     while True:
         if _cancelled(project_id):
+            cancel_open_runs(rt, project_id)
             return
         open_runs = db.open_runs(project_id)
         if not open_runs:
