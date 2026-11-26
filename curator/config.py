@@ -1,4 +1,4 @@
-"""Configuration for the research engine (environment-first).
+"""Configuration for curator (environment-first).
 
 Every value comes from the environment. Defaults assume a local LDR instance
 and a local OpenAI-compatible endpoint; nothing here is host-specific.

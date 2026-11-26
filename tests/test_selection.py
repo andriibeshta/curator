@@ -10,7 +10,8 @@ os.environ.setdefault("CURATOR_LLM_BASE", "https://api.deepseek.com/v1")
 os.environ.setdefault("DEEPSEEK_API_KEY", "test-key")
 
 from curator import pipeline  # noqa: E402
-from curator.config import llm_endpoint, normalize_provider, probe_base  # noqa: E402
+from curator.config import (LLM_BASE, LLM_KEY, llm_endpoint,  # noqa: E402
+                            normalize_provider, probe_base)
 from curator.llm import LLM  # noqa: E402
 
 SETTINGS = {
@@ -50,9 +51,12 @@ class TestProviderHelpers(unittest.TestCase):
         self.assertEqual(normalize_provider("OpenRouter"), "openrouter")
 
     def test_default_provider_uses_service_env(self):
+        # Compare against whatever the service resolved at import: hardcoding the
+        # value made this test fail whenever the ambient env carried its own
+        # CURATOR_LLM_BASE / DEEPSEEK_API_KEY (CI was green, a dev shell was not).
         base, key = llm_endpoint("deepseek", SETTINGS)
-        self.assertIn("api.deepseek.com", base)
-        self.assertEqual(key, "test-key")
+        self.assertEqual(base, LLM_BASE)
+        self.assertEqual(key, LLM_KEY)
 
     def test_setting_derived_provider(self):
         base, key = llm_endpoint("openrouter", SETTINGS)

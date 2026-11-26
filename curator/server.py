@@ -1,4 +1,4 @@
-"""HTTP API and worker for the research engine service."""
+"""HTTP API and worker for the curator service."""
 from __future__ import annotations
 
 import json

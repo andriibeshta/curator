@@ -84,7 +84,7 @@ def cmd_list(_args) -> int:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Research engine (local runner)")
+    ap = argparse.ArgumentParser(description="Curator (local runner, talks to the local SQLite state)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     run = sub.add_parser("run")
     run.add_argument("topic")
