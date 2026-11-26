@@ -5,13 +5,13 @@ import os
 import tempfile
 import unittest
 
-os.environ.setdefault("ENGINE_DATA_DIR", tempfile.mkdtemp(prefix="engine-sel-"))
-os.environ.setdefault("ENGINE_LLM_BASE", "https://api.deepseek.com/v1")
+os.environ.setdefault("CURATOR_DATA_DIR", tempfile.mkdtemp(prefix="curator-sel-"))
+os.environ.setdefault("CURATOR_LLM_BASE", "https://api.deepseek.com/v1")
 os.environ.setdefault("DEEPSEEK_API_KEY", "test-key")
 
-from engine import pipeline  # noqa: E402
-from engine.config import llm_endpoint, normalize_provider, probe_base  # noqa: E402
-from engine.llm import LLM  # noqa: E402
+from curator import pipeline  # noqa: E402
+from curator.config import llm_endpoint, normalize_provider, probe_base  # noqa: E402
+from curator.llm import LLM  # noqa: E402
 
 SETTINGS = {
     "llm.provider": "deepseek",

@@ -1,4 +1,4 @@
-"""Research engine package."""
+"""Curator — turns a topic into one cited, versioned paper."""
 from pathlib import Path
 
 try:

@@ -5,11 +5,11 @@ import os
 import tempfile
 import unittest
 
-os.environ.setdefault("ENGINE_DATA_DIR", tempfile.mkdtemp(prefix="engine-test-"))
+os.environ.setdefault("CURATOR_DATA_DIR", tempfile.mkdtemp(prefix="curator-test-"))
 os.environ.setdefault("DEEPSEEK_API_KEY", "test-key")
 
-from engine import llm, planning, research, synthesis  # noqa: E402
-from engine.config import MAX_DEEP, MAX_QUESTIONS, MAX_THEMES  # noqa: E402
+from curator import llm, planning, research, synthesis  # noqa: E402
+from curator.config import MAX_DEEP, MAX_QUESTIONS, MAX_THEMES  # noqa: E402
 
 
 class TestJsonParsing(unittest.TestCase):
@@ -107,25 +107,25 @@ if __name__ == "__main__":
 
 class CitationCleanupTest(unittest.TestCase):
     def test_double_bracket_citations_collapse(self):
-        from engine.synthesis import clean_citations
+        from curator.synthesis import clean_citations
         raw = "see [[a.com]](https://a.com/x) and [[b.org]](https://b.org/y?z=1)."
         self.assertEqual(clean_citations(raw),
                          "see [a.com](https://a.com/x) and [b.org](https://b.org/y?z=1).")
 
     def test_collect_urls_only_counts_citations(self):
-        from engine.synthesis import collect_urls
+        from curator.synthesis import collect_urls
         raw = "[[a.com]](https://a.com/x) and [b.org](https://b.org/y)"
         self.assertEqual(collect_urls(raw), ["https://a.com/x"])
 
     def test_plain_links_untouched(self):
-        from engine.synthesis import clean_citations
+        from curator.synthesis import clean_citations
         raw = "see [a.com](https://a.com/x)"
         self.assertEqual(clean_citations(raw), raw)
 
 
 class EstimateProfileTest(unittest.TestCase):
     def test_local_is_slower_than_hosted(self):
-        from engine.planning import estimate_from_depths
+        from curator.planning import estimate_from_depths
         fast = estimate_from_depths(["standard", "deep"], profile="fast")
         local = estimate_from_depths(["standard", "deep"], profile="local")
         self.assertEqual(fast["papers"], 2)
@@ -134,5 +134,5 @@ class EstimateProfileTest(unittest.TestCase):
         self.assertLess(fast["wall_minutes"][1], local["wall_minutes"][1])
 
     def test_modules_import(self):
-        import engine.pipeline  # noqa: F401
-        import engine.synthesis  # noqa: F401
+        import curator.pipeline  # noqa: F401
+        import curator.synthesis  # noqa: F401

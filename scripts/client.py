@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Tiny CLI for the research-engine HTTP API.
+"""Tiny CLI for the curator HTTP API.
 
 Configuration:
-  ENGINE_URL          base URL (default http://127.0.0.1:9132)
-  ENGINE_API_TOKEN    bearer token
-  ENGINE_ENV_FILE     optional dotenv file to read the token from
+  CURATOR_URL          base URL (default http://127.0.0.1:9132)
+  CURATOR_API_TOKEN    bearer token
+  CURATOR_ENV_FILE     optional dotenv file to read the token from
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ def _from_env(name: str) -> str:
     value = os.environ.get(name, "")
     if value:
         return value
-    env_file = os.environ.get("ENGINE_ENV_FILE", "")
+    env_file = os.environ.get("CURATOR_ENV_FILE", "")
     if env_file:
         path = Path(os.path.expanduser(env_file))
         if path.is_file():
@@ -34,13 +34,13 @@ def _from_env(name: str) -> str:
 
 
 def base() -> str:
-    return (_from_env("ENGINE_URL") or DEFAULT_URL).rstrip("/")
+    return (_from_env("CURATOR_URL") or DEFAULT_URL).rstrip("/")
 
 
 def headers() -> dict:
-    token = _from_env("ENGINE_API_TOKEN")
+    token = _from_env("CURATOR_API_TOKEN")
     if not token:
-        print("ENGINE_API_TOKEN is not set", file=sys.stderr)
+        print("CURATOR_API_TOKEN is not set", file=sys.stderr)
         sys.exit(3)
     return {"Authorization": f"Bearer {token}"}
 
@@ -59,7 +59,7 @@ def call(method: str, path: str, body: dict | None = None, timeout: float = 60) 
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="research-engine client")
+    ap = argparse.ArgumentParser(description="curator client")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create"); c.add_argument("topic"); c.add_argument("--format", default="briefing_v1")
     w = sub.add_parser("wait"); w.add_argument("project")

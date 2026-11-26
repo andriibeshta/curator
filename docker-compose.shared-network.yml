@@ -1,17 +1,17 @@
 # Optional overlay: attach the service to an existing Docker network so it can
 # reach LDR / the grader by container name instead of an IP.
 #
-#   ENGINE_SHARED_NETWORK=ldr-net \
-#   ENGINE_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.yml" \
+#   CURATOR_SHARED_NETWORK=ldr-net \
+#   CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.yml" \
 #   docker compose -f docker-compose.yml -f docker-compose.shared-network.yml up -d
-name: research-engine
+name: curator
 
 services:
-  research-engine:
+  curator:
     networks:
       - shared
 
 networks:
   shared:
     external: true
-    name: ${ENGINE_SHARED_NETWORK:?set ENGINE_SHARED_NETWORK to an existing docker network}
+    name: ${CURATOR_SHARED_NETWORK:?set CURATOR_SHARED_NETWORK to an existing docker network}

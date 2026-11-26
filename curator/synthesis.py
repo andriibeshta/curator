@@ -69,10 +69,10 @@ def verify_urls(urls: list[str], limit: int = 60, timeout: float = 6.0) -> dict[
     for url in urls[:limit]:
         try:
             r = requests.head(url, timeout=timeout, allow_redirects=True,
-                              headers={"User-Agent": "Mozilla/5.0 (research-engine)"})
+                              headers={"User-Agent": "Mozilla/5.0 (curator)"})
             if r.status_code >= 400:
                 r = requests.get(url, timeout=timeout, allow_redirects=True, stream=True,
-                                 headers={"User-Agent": "Mozilla/5.0 (research-engine)"})
+                                 headers={"User-Agent": "Mozilla/5.0 (curator)"})
             results[url] = r.status_code
         except requests.RequestException:
             results[url] = 0

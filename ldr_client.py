@@ -1,7 +1,7 @@
 """Dependency-free client for the Local Deep Research (LDR) HTTP API.
 
 Single implementation of LDR authentication and transport, shared by every
-consumer (agent tools, batch CLIs, the research-engine service) so credentials
+consumer (agent tools, batch CLIs, the curator service) so credentials
 and retry behaviour exist in exactly one place.
 
 Depends only on the standard library and ``requests``, so it runs unchanged on a

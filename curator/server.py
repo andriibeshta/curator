@@ -45,7 +45,7 @@ class Worker:
         self.q: queue.Queue[str] = queue.Queue()
         self._stop = threading.Event()
         self.threads: list[threading.Thread] = []
-        self.max_attempts = int(os.environ.get("ENGINE_JOB_ATTEMPTS", "2"))
+        self.max_attempts = int(os.environ.get("CURATOR_JOB_ATTEMPTS", "2"))
 
     def alive(self) -> bool:
         return bool(self.threads) and all(t.is_alive() for t in self.threads)
@@ -54,9 +54,9 @@ class Worker:
         self.q.put(job_id)
 
     def start(self) -> None:
-        count = max(1, int(os.environ.get("ENGINE_WORKER_THREADS", "1")))
+        count = max(1, int(os.environ.get("CURATOR_WORKER_THREADS", "1")))
         for i in range(count):
-            t = threading.Thread(target=self.run, name=f"engine-worker-{i}", daemon=True)
+            t = threading.Thread(target=self.run, name=f"curator-worker-{i}", daemon=True)
             self.threads.append(t)
             t.start()
 
@@ -126,7 +126,7 @@ def _now_ts() -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "research-engine/" + __version__
+    server_version = "curator/" + __version__
 
     # -- helpers -------------------------------------------------------
     def _auth(self) -> bool:
@@ -168,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
         p = u.path
         # Health is unauthenticated: the container's own healthcheck has no token.
         if p == "/health/live":
-            return self._send(200, {"ok": True, "service": "research-engine"})
+            return self._send(200, {"ok": True, "service": "curator"})
         if p == "/health/ready":
             try:
                 db.conn().execute("SELECT 1")
@@ -176,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(503, {"ok": False, "error": f"db: {type(e).__name__}"})
             if not WORKER.alive():
                 return self._send(503, {"ok": False, "error": "worker unavailable"})
-            return self._send(200, {"ok": True, "service": "research-engine",
+            return self._send(200, {"ok": True, "service": "curator",
                                     "db": "ok", "worker": "ok"})
         if not self._auth():
             return self._send(401, {"error": "unauthorized"})
@@ -327,14 +327,14 @@ def _check_data_dir() -> None:
             f"data directory {d} is not writable by uid {os.getuid()}: {e}.\n"
             "Create it on the host and give it to the container user, e.g.:\n"
             "  mkdir -p state && sudo chown -R $(id -u):$(id -g) state\n"
-            "or set ENGINE_UID/ENGINE_GID to match the directory owner.")
+            "or set CURATOR_UID/CURATOR_GID to match the directory owner.")
 
 
 def main() -> None:
     if not TOKEN and HOST not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit(
-            "ENGINE_API_TOKEN must be set when binding a non-loopback address "
-            f"(ENGINE_HOST={HOST}); refusing to expose an unauthenticated service"
+            "CURATOR_API_TOKEN must be set when binding a non-loopback address "
+            f"(CURATOR_HOST={HOST}); refusing to expose an unauthenticated service"
         )
     _check_data_dir()
     db.init_db()
@@ -344,7 +344,7 @@ def main() -> None:
     WORKER.start()
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
-    print(f"research-engine {__version__} on {HOST}:{PORT}", flush=True)
+    print(f"curator {__version__} on {HOST}:{PORT}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

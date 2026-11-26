@@ -1,4 +1,4 @@
-"""SQLite storage for research-engine projects, plans, questions, runs and jobs."""
+"""SQLite storage for curator projects, plans, questions, runs and jobs."""
 from __future__ import annotations
 
 import json

@@ -36,14 +36,14 @@ def _float(name: str, default: float) -> float:
 
 
 # --- storage -----------------------------------------------------------------
-DATA_DIR = Path(os.environ.get("ENGINE_DATA_DIR", "./data")).expanduser()
-DB_PATH = DATA_DIR / "engine.db"
+DATA_DIR = Path(os.environ.get("CURATOR_DATA_DIR", "./data")).expanduser()
+DB_PATH = DATA_DIR / "curator.db"
 PROJECTS_DIR = DATA_DIR / "projects"
 
 # --- HTTP service ------------------------------------------------------------
-HOST = os.environ.get("ENGINE_HOST", "127.0.0.1")
-PORT = _int("ENGINE_PORT", 9132)
-API_TOKEN = os.environ.get("ENGINE_API_TOKEN", "")
+HOST = os.environ.get("CURATOR_HOST", "127.0.0.1")
+PORT = _int("CURATOR_PORT", 9132)
+API_TOKEN = os.environ.get("CURATOR_API_TOKEN", "")
 
 # --- Local Deep Research -----------------------------------------------------
 LDR_BASE = os.environ.get("LDR_BASE", "http://127.0.0.1:5000").rstrip("/")
@@ -56,14 +56,14 @@ GRADER_TOKEN = os.environ.get("GRADER_TOKEN", "")
 
 # --- LLM (any OpenAI-compatible endpoint) ------------------------------------
 # DEEPSEEK_* are accepted as aliases for existing deployments.
-LLM_BASE = _first("ENGINE_LLM_BASE", "DEEPSEEK_BASE", default="").rstrip("/")
-LLM_KEY = _first("ENGINE_LLM_API_KEY", "DEEPSEEK_API_KEY")
-PLANNER_MODEL = _first("ENGINE_PLANNER_MODEL")
-SYNTH_MODEL = _first("ENGINE_SYNTH_MODEL")
+LLM_BASE = _first("CURATOR_LLM_BASE", "DEEPSEEK_BASE", default="").rstrip("/")
+LLM_KEY = _first("CURATOR_LLM_API_KEY", "DEEPSEEK_API_KEY")
+PLANNER_MODEL = _first("CURATOR_PLANNER_MODEL")
+SYNTH_MODEL = _first("CURATOR_SYNTH_MODEL")
 
 # Provider names that mean "the local OpenAI-compatible endpoint".
 LOCAL_PROVIDERS = ("lmstudio", "llamacpp", "llama.cpp", "ollama", "local")
-# The provider ENGINE_LLM_BASE/ENGINE_LLM_API_KEY represent.
+# The provider CURATOR_LLM_BASE/CURATOR_LLM_API_KEY represent.
 DEFAULT_PROVIDER = "deepseek"
 
 
@@ -84,8 +84,8 @@ def normalize_provider(provider: str) -> str:
 def llm_endpoint(provider: str, settings: dict) -> tuple[str, str]:
     """Resolve ``(base_url, api_key)`` for a provider name.
 
-    ``deepseek`` (the default) uses the service's own ENGINE_LLM_BASE /
-    ENGINE_LLM_API_KEY. Every other provider is resolved from LDR's settings by
+    ``deepseek`` (the default) uses the service's own CURATOR_LLM_BASE /
+    CURATOR_LLM_API_KEY. Every other provider is resolved from LDR's settings by
     convention — ``llm.<provider>.url`` and ``llm.<provider>.api_key`` — so a
     model can be pinned per request to any endpoint LDR already knows about
     without adding keys to this service. Returns ``("", "")`` when the provider
@@ -116,17 +116,17 @@ def probe_base(url: str) -> str:
     return re.sub(r"/v1/?$", "", (url or "").rstrip("/"))
 
 # --- Planning / research budget ---------------------------------------------
-MAX_THEMES = _int("ENGINE_MAX_THEMES", 6)
-MAX_QUESTIONS = _int("ENGINE_MAX_QUESTIONS", 12)
-MAX_DEEP = _int("ENGINE_MAX_DEEP", 4)
-GRADE_THRESHOLD = _float("ENGINE_GRADE_THRESHOLD", 5.0)
-RETRY_ON_LOW_GRADE = _int("ENGINE_RETRY_ON_LOW_GRADE", 1)
-RUN_TIMEOUT_MIN = _float("ENGINE_RUN_TIMEOUT_MIN", 60)
-PROBE_TIMEOUT_MIN = _float("ENGINE_PROBE_TIMEOUT_MIN", 8)
+MAX_THEMES = _int("CURATOR_MAX_THEMES", 6)
+MAX_QUESTIONS = _int("CURATOR_MAX_QUESTIONS", 12)
+MAX_DEEP = _int("CURATOR_MAX_DEEP", 4)
+GRADE_THRESHOLD = _float("CURATOR_GRADE_THRESHOLD", 5.0)
+RETRY_ON_LOW_GRADE = _int("CURATOR_RETRY_ON_LOW_GRADE", 1)
+RUN_TIMEOUT_MIN = _float("CURATOR_RUN_TIMEOUT_MIN", 60)
+PROBE_TIMEOUT_MIN = _float("CURATOR_PROBE_TIMEOUT_MIN", 8)
 
 # Optional per-request override of LDR's research model.
-RESEARCH_MODEL_PROVIDER = os.environ.get("ENGINE_RESEARCH_PROVIDER", "")
-RESEARCH_MODEL = os.environ.get("ENGINE_RESEARCH_MODEL", "")
+RESEARCH_MODEL_PROVIDER = os.environ.get("CURATOR_RESEARCH_PROVIDER", "")
+RESEARCH_MODEL = os.environ.get("CURATOR_RESEARCH_MODEL", "")
 
 # Rough per-paper seconds used only to seed the plan estimate.
 # Per-question wall clock. Local models are LLM-bound and an order of magnitude
@@ -135,10 +135,10 @@ SECONDS_PER_PAPER = {"quick": 420, "standard": 1200, "deep": 1500, "paper": 1200
 SECONDS_PER_PAPER_FAST = {"quick": 120, "standard": 240, "deep": 420, "paper": 360}
 SYNTH_OVERHEAD_S = 120
 
-CONFIG_FILE = os.environ.get("ENGINE_CONFIG", "")
+CONFIG_FILE = os.environ.get("CURATOR_CONFIG", "")
 
 # Optional dotenv file for local runs; containers use real environment variables.
-ENV_FILE = os.environ.get("ENGINE_ENV_FILE", "")
+ENV_FILE = os.environ.get("CURATOR_ENV_FILE", "")
 
 
 def secrets() -> dict:
@@ -162,7 +162,7 @@ def secrets() -> dict:
                     out[key] = value.strip().strip('"').strip("'")
 
     if not out["GRADER_TOKEN"]:
-        token_file = os.environ.get("ENGINE_GRADER_TOKEN_FILE", "").strip()
+        token_file = os.environ.get("CURATOR_GRADER_TOKEN_FILE", "").strip()
         if token_file:
             p = Path(os.path.expanduser(token_file))
             if p.is_file():
@@ -173,10 +173,10 @@ def secrets() -> dict:
 def require_llm() -> None:
     """Fail with an actionable message rather than an opaque API error."""
     missing = [name for name, value in (
-        ("ENGINE_LLM_BASE", LLM_BASE),
-        ("ENGINE_LLM_API_KEY", LLM_KEY),
-        ("ENGINE_PLANNER_MODEL", PLANNER_MODEL),
-        ("ENGINE_SYNTH_MODEL", SYNTH_MODEL),
+        ("CURATOR_LLM_BASE", LLM_BASE),
+        ("CURATOR_LLM_API_KEY", LLM_KEY),
+        ("CURATOR_PLANNER_MODEL", PLANNER_MODEL),
+        ("CURATOR_SYNTH_MODEL", SYNTH_MODEL),
     ) if not value]
     if missing:
         raise RuntimeError(
