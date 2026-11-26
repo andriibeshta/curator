@@ -8,8 +8,8 @@ import time
 
 from ldr_client import LdrError
 
-from .config import (MAX_DEEP, MAX_QUESTIONS, MAX_THEMES, SECONDS_PER_PAPER,
-                     SYNTH_OVERHEAD_S)
+from .config import (MAX_DEEP, MAX_QUESTIONS, MAX_THEMES, PROBE_TIMEOUT_MIN,
+                     SECONDS_PER_PAPER, SECONDS_PER_PAPER_FAST, SYNTH_OVERHEAD_S)
 from .research import Researcher
 
 PROBE_QUERIES = [
@@ -61,22 +61,32 @@ def probe_query(topic: str, index: int = 0) -> str:
 
 
 def run_probe(researcher: Researcher, topic: str, index: int = 0,
-              timeout_s: int = 300) -> dict:
-    """One quick landscape research run; returns its report text."""
+              timeout_s: int = 300, should_stop=None) -> dict:
+    """One quick landscape research run; returns its report text.
+
+    ``should_stop`` is polled between status checks so a cancelled project does
+    not hold the worker for the whole probe timeout.
+    """
     rid = researcher.submit(probe_query(topic, index), "quick")
     started = time.time()
     while time.time() - started < timeout_s:
+        if should_stop and should_stop():
+            researcher.terminate(rid)
+            return {"research_id": rid, "status": "cancelled", "text": "", "sources": 0}
         status = researcher.status(rid)
         if status == "completed":
             report = researcher.fetch(rid)
             text = (report.get("summary") or report.get("content") or "").strip()
             return {"research_id": rid, "status": status, "text": text,
-                    "sources": len(report.get("sources") or [])}
+                    "sources": len(report.get("sources") or []),
+                    "elapsed_s": round(time.time() - started)}
         if status in ("failed", "error", "suspended", "timeout"):
-            return {"research_id": rid, "status": status, "text": "",
-                    "sources": 0}
+            return {"research_id": rid, "status": status, "text": "", "sources": 0,
+                    "elapsed_s": round(time.time() - started)}
         time.sleep(8)
-    return {"research_id": rid, "status": "timeout", "text": "", "sources": 0}
+    researcher.terminate(rid)
+    return {"research_id": rid, "status": "timeout", "text": "", "sources": 0,
+            "elapsed_s": round(time.time() - started)}
 
 
 def _prompt(topic: str, probes: list[dict]) -> list[dict]:
@@ -168,27 +178,33 @@ def normalise_plan(raw: dict, topic: str) -> dict:
 
 
 def estimate_from_depths(depths: list[str], confidence: str = "medium",
-                         concurrency: int = 3) -> dict:
-    """Papers and wall-clock range for a set of question depths."""
+                         concurrency: int = 3, profile: str = "local") -> dict:
+    """Papers and wall-clock range for a set of question depths.
+
+    ``profile`` selects the per-question cost table: hosted models finish an
+    order of magnitude faster than a local one, and an estimate that ignores
+    that is wrong by hours on a real deployment.
+    """
     papers = len(depths)
     if not papers:
         return {"papers": 0, "wall_minutes": [0, 0], "confidence": confidence}
-    total_s = sum(SECONDS_PER_PAPER.get(d, 300) for d in depths)
+    table = SECONDS_PER_PAPER_FAST if profile == "fast" else SECONDS_PER_PAPER
+    total_s = sum(table.get(d, table["standard"]) for d in depths)
     wall_s = total_s / max(1, min(concurrency, papers)) + SYNTH_OVERHEAD_S
-    # Range: fast provider vs slow local model, +/- 30%
-    low = max(1, round(wall_s * 0.7 / 60))
-    high = max(low + 1, round(wall_s * 1.6 / 60))
+    low = max(1, round(wall_s * 0.8 / 60))
+    high = max(low + 1, round(wall_s * 1.3 / 60))
     return {
         "papers": papers,
         "by_depth": {d: depths.count(d) for d in sorted(set(depths))},
         "wall_minutes": [low, high],
         "confidence": confidence,
+        "basis": "local model" if profile != "fast" else "hosted model",
     }
 
 
-def estimate(plan: dict, concurrency: int = 3) -> dict:
+def estimate(plan: dict, concurrency: int = 3, profile: str = "local") -> dict:
     depths = [q["depth"] for t in plan["themes"] for q in t["questions"]]
-    return estimate_from_depths(depths, plan.get("confidence", "medium"), concurrency)
+    return estimate_from_depths(depths, plan.get("confidence", "medium"), concurrency, profile)
 
 
 def make_plan(topic: str, probes: list[dict], llm) -> dict:

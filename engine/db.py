@@ -31,6 +31,18 @@ def conn() -> sqlite3.Connection:
 def init_db() -> None:
     with conn() as c:
         c.executescript("""
+        CREATE TABLE IF NOT EXISTS probes (
+          probe_id TEXT PRIMARY KEY,
+          project_id TEXT NOT NULL,
+          idx INTEGER NOT NULL,
+          research_id TEXT,
+          status TEXT,
+          words INTEGER,
+          sources INTEGER,
+          elapsed_s INTEGER,
+          error TEXT,
+          created_at TEXT
+        );
         CREATE TABLE IF NOT EXISTS projects (
           project_id TEXT PRIMARY KEY,
           topic TEXT NOT NULL,
@@ -377,6 +389,34 @@ def cancel_project_jobs(project_id: str) -> int:
             "UPDATE jobs SET status='cancelled', finished_at=? WHERE project_id=?"
             " AND status IN ('queued','running')", (now(), project_id))
         return cur.rowcount
+
+
+def has_active_job(project_id: str) -> bool:
+    """True while a job for this project is queued or running."""
+    with conn() as c:
+        row = c.execute(
+            "SELECT 1 FROM jobs WHERE project_id=? AND status IN ('queued','running') LIMIT 1",
+            (project_id,)).fetchone()
+    return row is not None
+
+
+def record_probe(project_id: str, idx: int, probe: dict) -> str:
+    probe_id = new_id("prb")
+    with conn() as c:
+        c.execute(
+            "INSERT INTO probes (probe_id, project_id, idx, research_id, status, words,"
+            " sources, elapsed_s, error, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (probe_id, project_id, idx, probe.get("research_id"), probe.get("status"),
+             probe.get("words"), probe.get("sources"), probe.get("elapsed_s"),
+             probe.get("error"), now()))
+    return probe_id
+
+
+def probes_for_project(project_id: str) -> list[dict]:
+    with conn() as c:
+        rows = c.execute("SELECT * FROM probes WHERE project_id=? ORDER BY idx",
+                         (project_id,)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def jobs_for_project(project_id: str, limit: int = 10) -> list[dict]:

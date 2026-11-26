@@ -103,3 +103,36 @@ class TestUsability(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CitationCleanupTest(unittest.TestCase):
+    def test_double_bracket_citations_collapse(self):
+        from engine.synthesis import clean_citations
+        raw = "see [[a.com]](https://a.com/x) and [[b.org]](https://b.org/y?z=1)."
+        self.assertEqual(clean_citations(raw),
+                         "see [a.com](https://a.com/x) and [b.org](https://b.org/y?z=1).")
+
+    def test_collect_urls_only_counts_citations(self):
+        from engine.synthesis import collect_urls
+        raw = "[[a.com]](https://a.com/x) and [b.org](https://b.org/y)"
+        self.assertEqual(collect_urls(raw), ["https://a.com/x"])
+
+    def test_plain_links_untouched(self):
+        from engine.synthesis import clean_citations
+        raw = "see [a.com](https://a.com/x)"
+        self.assertEqual(clean_citations(raw), raw)
+
+
+class EstimateProfileTest(unittest.TestCase):
+    def test_local_is_slower_than_hosted(self):
+        from engine.planning import estimate_from_depths
+        fast = estimate_from_depths(["standard", "deep"], profile="fast")
+        local = estimate_from_depths(["standard", "deep"], profile="local")
+        self.assertEqual(fast["papers"], 2)
+        self.assertEqual(fast["basis"], "hosted model")
+        self.assertEqual(local["basis"], "local model")
+        self.assertLess(fast["wall_minutes"][1], local["wall_minutes"][1])
+
+    def test_modules_import(self):
+        import engine.pipeline  # noqa: F401
+        import engine.synthesis  # noqa: F401

@@ -67,13 +67,17 @@ MAX_DEEP = _int("ENGINE_MAX_DEEP", 4)
 GRADE_THRESHOLD = _float("ENGINE_GRADE_THRESHOLD", 5.0)
 RETRY_ON_LOW_GRADE = _int("ENGINE_RETRY_ON_LOW_GRADE", 1)
 RUN_TIMEOUT_MIN = _float("ENGINE_RUN_TIMEOUT_MIN", 60)
+PROBE_TIMEOUT_MIN = _float("ENGINE_PROBE_TIMEOUT_MIN", 8)
 
 # Optional per-request override of LDR's research model.
 RESEARCH_MODEL_PROVIDER = os.environ.get("ENGINE_RESEARCH_PROVIDER", "")
 RESEARCH_MODEL = os.environ.get("ENGINE_RESEARCH_MODEL", "")
 
 # Rough per-paper seconds used only to seed the plan estimate.
-SECONDS_PER_PAPER = {"quick": 90, "standard": 300, "deep": 700, "paper": 600}
+# Per-question wall clock. Local models are LLM-bound and an order of magnitude
+# slower than hosted ones, so the estimate is chosen per deployment profile.
+SECONDS_PER_PAPER = {"quick": 420, "standard": 1200, "deep": 1500, "paper": 1200}
+SECONDS_PER_PAPER_FAST = {"quick": 120, "standard": 240, "deep": 420, "paper": 360}
 SYNTH_OVERHEAD_S = 120
 
 CONFIG_FILE = os.environ.get("ENGINE_CONFIG", "")

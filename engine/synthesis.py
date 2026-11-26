@@ -79,6 +79,14 @@ def verify_urls(urls: list[str], limit: int = 60, timeout: float = 6.0) -> dict[
     return results
 
 
+CITATION = re.compile(r"\[\[([^\]]+)\]\]\((https?://[^)\s]+)\)")
+
+
+def clean_citations(text: str) -> str:
+    """LDR reports cite as ``[[domain]](url)``; papers render as ``[domain](url)``."""
+    return CITATION.sub(r"[\1](\2)", text)
+
+
 def reference_block(urls: list[str]) -> str:
     lines = ["## References", ""]
     for i, url in enumerate(urls, start=1):
@@ -136,5 +144,6 @@ def assemble(topic: str, plan: dict, estimate: dict, sections: list[dict],
             )
         parts.append("")
 
-    text = "\n".join(parts).replace("\n\n\n", "\n\n")
-    return text, {"references": len(urls), "words": len(text.split())}
+    text = clean_citations("\n".join(parts)).replace("\n\n\n", "\n\n")
+    return text, {"references": len(urls), "urls": urls,
+                  "words": len(text.split())}

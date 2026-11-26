@@ -98,6 +98,7 @@ Everything is environment-driven; no host-specific defaults.
 | `ENGINE_GRADE_THRESHOLD` | `5.0` | below this: retry once, then flag |
 | `ENGINE_RETRY_ON_LOW_GRADE` | `1` | retries per question |
 | `ENGINE_RUN_TIMEOUT_MIN` | `60` | a research run older than this is terminated and retried |
+| `ENGINE_PROBE_TIMEOUT_MIN` | `8` | scoping probe budget; expired probes are terminated and recorded |
 | `ENGINE_RESEARCH_PROVIDER` / `_MODEL` | — | optional per-request LDR model override (main call only) |
 | `ENGINE_BIND_IP` / `ENGINE_PUBLISH_PORT` | `127.0.0.1` / `9132` | compose port binding |
 | `ENGINE_SHARED_NETWORK` | — | attach to an existing Docker network (see `docker-compose.shared-network.yml`) |

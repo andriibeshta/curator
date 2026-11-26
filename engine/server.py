@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import __version__, db, pipeline
-from .config import (API_TOKEN, GRADER_BASE, GRADER_TOKEN, HOST, LDR_BASE, LDR_PASS,
+from .config import (API_TOKEN, DB_PATH, GRADER_BASE, GRADER_TOKEN, HOST, LDR_BASE, LDR_PASS,
                      LDR_USER, LLM_BASE, LLM_KEY, PLANNER_MODEL, PORT, SYNTH_MODEL,
                      RESEARCH_MODEL, RESEARCH_MODEL_PROVIDER, require_llm, secrets)
 from .formats import names as format_names
@@ -192,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 1:
                 project["progress"] = pipeline.progress(project_id)
                 project["recent_jobs"] = db.jobs_for_project(project_id)
+                project["probes"] = db.probes_for_project(project_id)
                 return self._send(200, project)
             if parts[1] == "wait":
                 qs = parse_qs(u.query)
@@ -261,16 +262,22 @@ class Handler(BaseHTTPRequestHandler):
                     instruction = str(body.get("instruction") or "").strip()
                     if not instruction:
                         return self._send(400, {"error": "instruction required"})
+                    if db.has_active_job(project_id) or project["status"] not in ("done", "partial", "failed"):
+                        return self._send(409, {"error": f"cannot extend while {project['status']}"})
                     job_id = db.add_job(project_id, "extend", {"instruction": instruction})
                     WORKER.submit(job_id)
                     return self._send(202, {"job_id": job_id, "status": "extending"})
                 if action == "synthesize":
+                    if db.has_active_job(project_id) or project["status"] not in ("done", "partial", "failed"):
+                        return self._send(409, {"error": f"cannot synthesize while {project['status']}"})
                     job_id = db.add_job(project_id, "synthesize")
                     WORKER.submit(job_id)
                     db.update_project(project_id, status="synthesizing",
                                       stage="synthesize queued")
                     return self._send(202, {"job_id": job_id})
                 if action == "research":
+                    if db.has_active_job(project_id) or project["status"] not in ("partial", "failed"):
+                        return self._send(409, {"error": f"cannot re-research while {project['status']}"})
                     requeued = pipeline.requeue_failed(project_id)
                     job_id = db.add_job(project_id, "research")
                     WORKER.submit(job_id)
@@ -278,6 +285,8 @@ class Handler(BaseHTTPRequestHandler):
                                       stage=f"re-research queued ({requeued} questions)")
                     return self._send(202, {"job_id": job_id, "requeued": requeued})
                 if action == "cancel":
+                    if project["status"] in ("done", "partial", "failed", "cancelled"):
+                        return self._send(409, {"error": f"project is {project['status']}"})
                     stopped = db.cancel_project_jobs(project_id)
                     db.update_project(project_id, status="cancelled", stage="cancelled")
                     return self._send(200, {"status": "cancelled", "jobs_cancelled": stopped})
@@ -286,12 +295,33 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(404, {"error": "not found"})
 
 
+def _check_data_dir() -> None:
+    """Fail with an actionable message instead of a restart loop.
+
+    Docker creates a missing bind-mount directory as root; a container running
+    as a normal user then cannot write its database.
+    """
+    d = DB_PATH.parent
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        probe = d / ".write-test"
+        probe.write_text("ok")
+        probe.unlink()
+    except OSError as e:
+        raise SystemExit(
+            f"data directory {d} is not writable by uid {os.getuid()}: {e}.\n"
+            "Create it on the host and give it to the container user, e.g.:\n"
+            "  mkdir -p state && sudo chown -R $(id -u):$(id -g) state\n"
+            "or set ENGINE_UID/ENGINE_GID to match the directory owner.")
+
+
 def main() -> None:
     if not TOKEN and HOST not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit(
             "ENGINE_API_TOKEN must be set when binding a non-loopback address "
             f"(ENGINE_HOST={HOST}); refusing to expose an unauthenticated service"
         )
+    _check_data_dir()
     db.init_db()
     recovered = db.recover_stale_jobs()
     if recovered:

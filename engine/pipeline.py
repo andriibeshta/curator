@@ -14,7 +14,8 @@ from pathlib import Path
 import requests
 
 from . import db, planning, synthesis
-from .config import (GRADE_THRESHOLD, PROJECTS_DIR, RETRY_ON_LOW_GRADE, RUN_TIMEOUT_MIN)
+from .config import (GRADE_THRESHOLD, PROBE_TIMEOUT_MIN, PROJECTS_DIR, RESEARCH_MODEL_PROVIDER,
+                     RETRY_ON_LOW_GRADE, RUN_TIMEOUT_MIN)
 from .formats import get as get_format
 from .research import (Grader, Researcher, count_sources, is_usable, params_for,
                        report_text)
@@ -47,6 +48,9 @@ def ensure_llm(rt: "Runtime") -> None:
     """
     settings = rt.researcher.client.settings()
     provider = str(settings.get("llm.provider") or "").lower()
+    local_override = RESEARCH_MODEL_PROVIDER.lower() in ("lmstudio", "llamacpp", "ollama", "local")
+    rt.profile = "local" if (local_override or (not RESEARCH_MODEL_PROVIDER
+                                                and provider == "lmstudio")) else "fast"
     if provider != "lmstudio":
         return
     url = str(settings.get("llm.lmstudio.url") or "http://127.0.0.1:1234/v1")
@@ -99,16 +103,39 @@ def stage_scope(rt: Runtime, project_id: str) -> None:
     project = db.get_project(project_id)
     if not project:
         raise RuntimeError(f"project not found: {project_id}")
+    if _cancelled(project_id):
+        return
     db.update_project(project_id, status="scoping", stage="checking the research LLM", error=None)
     ensure_llm(rt)
 
     db.update_project(project_id, stage="scouting the topic (probe 1)")
-    probes = [planning.run_probe(rt.researcher, project["topic"], 0, timeout_s=300)]
+    probe_budget = max(60, int(PROBE_TIMEOUT_MIN * 60))
+    probes = [planning.run_probe(rt.researcher, project["topic"], 0, timeout_s=probe_budget,
+                                  should_stop=lambda: _cancelled(project_id))]
+    for i, pr in enumerate(probes):
+        db.record_probe(project_id, i, {"research_id": pr.get("research_id"),
+                                        "status": pr.get("status"),
+                                        "words": len((pr.get("text") or "").split()),
+                                        "sources": pr.get("sources"),
+                                        "elapsed_s": pr.get("elapsed_s")})
+    if any(p.get("status") == "cancelled" for p in probes):
+        return
     text = probes[0].get("text") or ""
     # A second lens only when the first probe worked but was thin or one-sided.
     if probes[0].get("status") == "completed" and (len(text.split()) < 250 or probes[0].get("sources", 0) < 6):
         db.update_project(project_id, stage="scouting the topic (probe 2)")
-        probes.append(planning.run_probe(rt.researcher, project["topic"], 1, timeout_s=300))
+        probes.append(planning.run_probe(rt.researcher, project["topic"], 1,
+                                          timeout_s=probe_budget,
+                                          should_stop=lambda: _cancelled(project_id)))
+        if len(probes) > 1:
+            pr = probes[1]
+            db.record_probe(project_id, 1, {"research_id": pr.get("research_id"),
+                                            "status": pr.get("status"),
+                                            "words": len((pr.get("text") or "").split()),
+                                            "sources": pr.get("sources"),
+                                            "elapsed_s": pr.get("elapsed_s")})
+        if any(p.get("status") == "cancelled" for p in probes):
+            return
     db.update_project(project_id, scope={
         "probes": [{"research_id": p["research_id"], "status": p["status"],
                     "sources": p["sources"], "words": len(p["text"].split())} for p in probes]
@@ -118,9 +145,11 @@ def stage_scope(rt: Runtime, project_id: str) -> None:
     plan = planning.make_plan(project["topic"], probes, rt.planner)
     if not any(p.get("text") for p in probes):
         plan["confidence"] = "low"
-        note = "Scouting produced no usable material; the plan is built from model knowledge and may miss sub-literatures."
+        why = ", ".join(f"probe {i + 1}: {p.get('status')}" for i, p in enumerate(probes))
+        note = (f"Scouting produced no usable material ({why}); the plan is built from "
+                "model knowledge and may miss sub-literatures.")
         plan["scope_note"] = (plan.get("scope_note", "") + " " + note).strip()
-    est = planning.estimate(plan)
+    est = planning.estimate(plan, profile=getattr(rt, "profile", "local"))
     apply_plan(project_id, plan)
     db.update_project(project_id, plan=plan, estimate=est,
                       status="awaiting_approval", stage="plan ready for approval")
@@ -155,6 +184,14 @@ def requeue_failed(project_id: str) -> int:
     return n
 
 
+def _reset_orphan_questions(project_id: str) -> None:
+    """A question left 'researching' with no open run would never be resubmitted."""
+    open_qids = {r["qid"] for r in db.open_runs(project_id)}
+    for q in db.list_questions(project_id):
+        if q["status"] == "researching" and q["qid"] not in open_qids:
+            db.update_question(project_id, q["qid"], status="pending")
+
+
 def _cancelled(project_id: str) -> bool:
     project = db.get_project(project_id)
     return bool(project) and project.get("status") == "cancelled"
@@ -166,6 +203,7 @@ def stage_research(rt: Runtime, project_id: str) -> None:
     db.update_project(project_id, status="researching", stage="checking the research LLM")
     ensure_llm(rt)
     requeue_failed(project_id)
+    _reset_orphan_questions(project_id)
     db.update_project(project_id, stage="submitting questions")
     submitted_at: dict[str, float] = {}
     last_stage = ""
@@ -182,7 +220,7 @@ def stage_research(rt: Runtime, project_id: str) -> None:
                 db.update_project(project_id, error=f"submit failed for {q['qid']}: {e}")
                 continue
             db.add_run(project_id, q["qid"], attempts + 1, rid, "submitted")
-            db.update_question(project_id, q["qid"], status="queued")
+            db.update_question(project_id, q["qid"], status="researching")
             submitted_at[q["qid"]] = time.time()
 
     submit_pending()
@@ -204,7 +242,7 @@ def stage_research(rt: Runtime, project_id: str) -> None:
                 waited_min = 0.0
             if waited_min > RUN_TIMEOUT_MIN:
                 rt.researcher.terminate(rid)
-                _retry_or_gap(rt, project_id, run, f"timeout:>{RUN_TIMEOUT_MIN:.0f}min")
+                _retry_or_gap(rt, project_id, run, f"timeout:>{RUN_TIMEOUT_MIN:g}min")
                 continue
             status = rt.researcher.status(rid)
             if status in ("unknown", "queued", "submitted", "running", "in_progress",
@@ -388,7 +426,8 @@ def stage_synthesize(rt: Runtime, project_id: str) -> None:
     version = int(project.get("paper_version") or 0) + 1
     text, meta = synthesis.assemble(project["topic"], plan, project.get("estimate") or {},
                                     section_files, merged, question_rows, fmt)
-    urls = synthesis.collect_urls(text)
+    # assemble parsed citations before clean_citations rewrote their shape
+    urls = meta.get("urls") or synthesis.collect_urls(text)
     checks = synthesis.verify_urls(urls)
     meta.update({"references": len(urls),
                  "unreachable": [u for u, c in checks.items() if not c or c >= 400]})
@@ -419,6 +458,8 @@ quick|standard|deep."""
 
 
 def stage_extend(rt: Runtime, project_id: str, instruction: str) -> None:
+    if _cancelled(project_id):
+        return
     project = db.get_project(project_id)
     plan = project.get("plan") or {}
     themes = db.list_themes(project_id)
