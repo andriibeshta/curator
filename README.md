@@ -14,7 +14,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** running in Docker on the lab host (`0.0.0.0:9132`, token-protected, private network). Eight projects so far: three finished papers (two of them at `v2`/`v3`), one failure, four cancelled smoke tests. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
+**Status:** running in Docker behind a bearer token on a private network (`:9132`). Eight projects so far: three finished papers (two of them at `v2`/`v3`), one failure, four cancelled smoke tests. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
 
 ## Architecture
 
@@ -48,10 +48,9 @@ topic
 
 ## Running
 
-Docker is the primary deployment (lab host, `[redacted-ip]:9132`):
+Docker is the primary deployment:
 
 ```bash
-cd ~/.hermes/workspace/curator
 docker compose ps
 docker logs --tail=100 -f curator
 docker compose restart curator
@@ -60,27 +59,28 @@ docker compose restart curator
 Health (unauthenticated):
 
 ```bash
-curl -s http://[redacted-ip]:9132/health/live
-curl -s http://[redacted-ip]:9132/health/ready
+curl -s http://127.0.0.1:9132/health/live
+curl -s http://127.0.0.1:9132/health/ready
 ```
 
-Drive a project from the Hermes host:
+Drive a project with the bundled client (`scripts/client.py`, reads `CURATOR_URL` and `CURATOR_API_TOKEN`):
 
 ```bash
-python3 ~/.hermes/scripts/curator_client.py list
-python3 ~/.hermes/scripts/curator_client.py create "Ceph versus MinIO for a small object store"
-python3 ~/.hermes/scripts/curator_client.py wait prj_…        # scoping -> awaiting_approval
-python3 ~/.hermes/scripts/curator_client.py approve prj_…
-python3 ~/.hermes/scripts/curator_client.py status prj_…
-python3 ~/.hermes/scripts/curator_client.py paper prj_… --out paper.md
+export CURATOR_URL=http://127.0.0.1:9132 CURATOR_API_TOKEN=…
+
+./scripts/client.py list
+./scripts/client.py create "Ceph versus MinIO for a small object store"
+./scripts/client.py wait prj_…        # scoping -> awaiting_approval
+./scripts/client.py approve prj_…
+./scripts/client.py status prj_…
+./scripts/client.py paper prj_… --out paper.md
 ```
 
-Deploy a new build:
+Deploy a new build to a Docker host:
 
 ```bash
-cd ~/.hermes/workspace/curator
 CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.yml" \
-  ./deploy.sh docker@[redacted-ip] [redacted-path]/curator
+  ./deploy.sh user@host /srv/curator
 ```
 
 `deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts the stack. Then prove the artifact rather than the exit code: `docker exec curator cat /app/VERSION` and `curl -sf …/health/ready`.
@@ -109,17 +109,17 @@ python3 -m curator.cli run "your topic" --auto-approve   # whole pipeline in-pro
 ## CLI
 
 ```bash
-curator create "topic"                    # -> prj_…; scoping starts immediately
-curator create "topic" --research-model deepseek-v4-pro --synth-model deepseek-v4-flash
-curator wait prj_…                        # block until the next state change
-curator status prj_…                      # status, stage, plan, progress, pinned models
-curator approve prj_…                     # approve the plan, start research
-curator paper prj_… --out paper.md        # write the current version to disk
-curator extend prj_… "go deeper on theme 3"   # -> v2, only the delta is researched
-curator research prj_…                    # re-queue failed/gap questions
-curator synthesize prj_…                  # rebuild from current evidence
-curator cancel prj_…
-curator list
+./scripts/client.py create "topic"                    # -> prj_…; scoping starts immediately
+./scripts/client.py create "topic" --research-model deepseek-v4-pro --synth-model deepseek-v4-flash
+./scripts/client.py wait prj_…                        # block until the next state change
+./scripts/client.py status prj_…                      # status, stage, plan, progress, pinned models
+./scripts/client.py approve prj_…                     # approve the plan, start research
+./scripts/client.py paper prj_… --out paper.md        # write the current version to disk
+./scripts/client.py extend prj_… "go deeper on theme 3"   # -> v2, only the delta is researched
+./scripts/client.py research prj_…                    # re-queue failed/gap questions
+./scripts/client.py synthesize prj_…                  # rebuild from current evidence
+./scripts/client.py cancel prj_…
+./scripts/client.py list
 ```
 
 Commands are pipe-friendly (`status prj_… | head -1`). The client sets `SIGPIPE` to default so an early-closing reader exits silently instead of raising `BrokenPipeError`.
