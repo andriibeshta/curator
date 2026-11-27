@@ -1,0 +1,36 @@
+# Changelog
+
+Released versions, newest first. Tags mark released images.
+
+## 0.3.0 — 2026-11-26
+
+Renamed `research-engine` to `curator`: package, image, container, environment prefix
+(`CURATOR_*`), database filename, repository and skills. No behaviour change.
+
+## 0.2.5 — 2026-11-26
+
+Per-project model selection: `llm.research` (the LDR leg), `llm.synth` (sections and merge) and
+`llm.planner`, set at creation or re-pinned on approve/research/synthesize/extend. Providers
+resolve by convention from LDR settings; local providers are reachability-checked before a job
+is queued. The estimate reports `basis` from the effective research provider.
+
+## 0.2.4 — 2026-11-26
+
+Cancellation terminates and closes in-flight LDR runs instead of leaving them `running`.
+
+## 0.2.3 — 2026-11-26
+
+State guards on extend/synthesize/research/cancel; probes recorded and exposed; probe timeout
+configurable and enforced; questions report `researching` during a run; estimates distinguish
+local from hosted research; citation normalisation no longer hides reference URLs; startup
+explains an unwritable data directory.
+
+## 0.2.1 — 2026-11-26
+
+Cancellation honoured by the worker: queued jobs stop and no further questions are submitted.
+Portable tree published (no host-specific values, loopback by default, shared-network overlay).
+
+## 0.1.0
+
+First deployable service: scope → plan → approval → research → grade → synthesize, with
+`briefing_v1` output.

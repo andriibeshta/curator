@@ -55,6 +55,13 @@ the previous paper stays retrievable.
 research poll loop and stops probes between status checks. A cancelled project must not keep
 consuming the single worker.
 
+**Model choice belongs to the project.** A project may pin three independent legs — `research`
+(what LDR runs), `synth` (sections and merge) and `planner`. The research leg wins over both
+the deployment default and LDR's global setting. Providers other than the service's own
+endpoint resolve by convention from LDR settings (`llm.<provider>.url` / `.api_key`), so new
+models need no new service configuration; local providers are reachability-checked before a
+job is queued. The estimate reports the basis it used (`hosted model` vs `local model`).
+
 **The service is boring on purpose.** One container, SQLite with WAL, bearer token, no external
 queue, no broker. It must be installable on a laptop as easily as beside LDR and a grader.
 
@@ -82,5 +89,5 @@ queue, no broker. It must be installable on a laptop as easily as beside LDR and
 ## Non-goals
 
 - No web UI, no multi-tenant isolation, no knowledge-base ingest.
-- No automatic model selection beyond the configured planner/research/synthesis models.
+- No automatic model routing: the deployment default applies unless a project pins a leg.
 - No claim of factual verification: grades are editorial, sources are cited, readers verify.
