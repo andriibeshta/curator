@@ -66,6 +66,15 @@ LOCAL_PROVIDERS = ("lmstudio", "llamacpp", "llama.cpp", "ollama", "local")
 # The provider CURATOR_LLM_BASE/CURATOR_LLM_API_KEY represent.
 DEFAULT_PROVIDER = "deepseek"
 
+# OpenAI-compatible providers we can address without an explicit URL in LDR
+# settings. A settings entry (llm.<p>.url) always wins over these.
+BUILTIN_ENDPOINTS = {
+    "deepseek": "https://api.deepseek.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "openai": "https://api.openai.com/v1",
+    "xai": "https://api.x.ai/v1",
+}
+
 
 def is_local_provider(provider: str) -> bool:
     return (provider or "").strip().lower() in LOCAL_PROVIDERS
@@ -81,6 +90,9 @@ def normalize_provider(provider: str) -> str:
     return p
 
 
+LLM_PROVIDER = normalize_provider(os.environ.get("CURATOR_LLM_PROVIDER", DEFAULT_PROVIDER))
+
+
 def llm_endpoint(provider: str, settings: dict) -> tuple[str, str]:
     """Resolve ``(base_url, api_key)`` for a provider name.
 
@@ -92,7 +104,7 @@ def llm_endpoint(provider: str, settings: dict) -> tuple[str, str]:
     has no configured endpoint.
     """
     p = normalize_provider(provider)
-    if p == DEFAULT_PROVIDER:
+    if p == LLM_PROVIDER:
         return LLM_BASE, LLM_KEY
     url = ""
     key = ""
@@ -104,6 +116,8 @@ def llm_endpoint(provider: str, settings: dict) -> tuple[str, str]:
         key = str(settings.get(key_key) or "").strip()
         if key:
             break
+    if not url:
+        url = BUILTIN_ENDPOINTS.get(p, "")
     if not url:
         return "", ""
     if not key:
@@ -192,3 +206,40 @@ def load_overrides() -> dict:
         except (OSError, ValueError):
             return {}
     return {}
+
+
+def _key_present(name: str, settings: dict) -> bool:
+    """Real key presence — ignores the placeholder invented for keyless endpoints."""
+    if name == LLM_PROVIDER:
+        return bool(LLM_KEY)
+    for key in (f"llm.{name}.api_key", f"llm.{name}.key"):
+        if str(settings.get(key) or "").strip():
+            return True
+    return False
+
+
+def provider_inventory(settings: dict) -> dict:
+    """Providers this service can address, with key presence but never keys."""
+    items: dict[str, dict] = {}
+
+    def add(name: str, source: str) -> None:
+        base, _key = llm_endpoint(name, settings)
+        if not base:
+            return
+        entry = items.setdefault(name, {"provider": name, "base": base,
+                                        "key_set": _key_present(name, settings),
+                                        "source": source})
+        if source == "service":
+            entry["source"] = "service"
+
+    add(LLM_PROVIDER, "service")
+    for key in settings:
+        if key.startswith("llm.") and key.endswith(".api_key"):
+            add(key.split(".")[1], "ldr")
+    return {
+        "default": {"provider": LLM_PROVIDER, "base": LLM_BASE,
+                    "planner_model": PLANNER_MODEL, "synth_model": SYNTH_MODEL,
+                    "research": {"provider": RESEARCH_MODEL_PROVIDER,
+                                 "model": RESEARCH_MODEL}},
+        "providers": [items[name] for name in sorted(items)],
+    }

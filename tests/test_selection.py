@@ -68,6 +68,26 @@ class TestProviderHelpers(unittest.TestCase):
         self.assertEqual(base, "http://127.0.0.1:9/v1")
         self.assertEqual(key, "lm-studio")
 
+    def test_builtin_openrouter_without_url(self):
+        from curator.config import llm_endpoint
+        base, key = llm_endpoint("openrouter", {"llm.openrouter.api_key": "sk-or"})
+        self.assertEqual(base, "https://openrouter.ai/api/v1")
+        self.assertEqual(key, "sk-or")
+
+    def test_settings_url_wins_over_builtin(self):
+        from curator.config import llm_endpoint
+        base, _ = llm_endpoint("openrouter", {"llm.openrouter.url": "http://proxy/v1",
+                                              "llm.openrouter.api_key": "k"})
+        self.assertEqual(base, "http://proxy/v1")
+
+    def test_provider_inventory_lists_openrouter(self):
+        from curator.config import provider_inventory
+        inv = provider_inventory(SETTINGS)
+        names = {p["provider"]: p for p in inv["providers"]}
+        self.assertIn("openrouter", names)
+        self.assertTrue(names["openrouter"]["key_set"])
+        self.assertEqual(inv["default"]["provider"], "deepseek")
+
     def test_unknown_provider_has_no_endpoint(self):
         self.assertEqual(llm_endpoint("nope", SETTINGS), ("", ""))
 

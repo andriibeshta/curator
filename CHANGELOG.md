@@ -2,6 +2,13 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.1 — 2026-11-27
+
+Provider selection made usable off DeepSeek: `CURATOR_LLM_PROVIDER` names the provider that
+`CURATOR_LLM_BASE` represents, built-in OpenAI-compatible endpoints cover `deepseek`,
+`openrouter`, `openai` and `xai` when LDR has no URL, and `GET /v1/llm/providers` lists what
+resolves (keys never exposed).
+
 ## 0.3.0 — 2026-11-26
 
 Renamed `research-engine` to `curator`: package, image, container, environment prefix

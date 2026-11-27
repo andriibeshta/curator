@@ -174,7 +174,7 @@ POST /v1/projects
 }
 ```
 
-Omit `llm` to inherit the deployment defaults. The selection is stored on the project, applied to every stage, echoed by `GET /v1/projects/{id}`, and can be re-pinned on `approve`/`research`/`synthesize`/`extend` — e.g. rebuild a finished paper on a stronger model. Providers other than the service's own endpoint resolve from LDR's settings by convention (`llm.<provider>.url` + `llm.<provider>.api_key`), so no extra keys are needed here. Local providers are reachability-checked at request time: a powered-off model host returns `400` immediately instead of queueing a job that can only hang.
+Omit `llm` to inherit the deployment defaults. The selection is stored on the project, applied to every stage, echoed by `GET /v1/projects/{id}`, and can be re-pinned on `approve`/`research`/`synthesize`/`extend` — e.g. rebuild a finished paper on a stronger model. Providers other than the service's own endpoint resolve from LDR's settings by convention (`llm.<provider>.url` + `llm.<provider>.api_key`). For `deepseek`, `openrouter`, `openai` and `xai` the URL is built in when LDR has none, so only the key is needed. `GET /v1/llm/providers` lists what resolves. Local providers are reachability-checked at request time: a powered-off model host returns `400` immediately instead of queueing a job that can only hang.
 
 ## How it behaves
 
@@ -197,6 +197,7 @@ Everything is environment-driven; no host-specific defaults.
 | `LDR_BASE` | `http://127.0.0.1:5000` | LDR instance |
 | `LDR_USER` / `LDR_PASS` | — | LDR credentials |
 | `CURATOR_LLM_BASE` | — | OpenAI-compatible base URL, e.g. `https://api.deepseek.com/v1` |
+| `CURATOR_LLM_PROVIDER` | `deepseek` | provider name that `CURATOR_LLM_BASE` represents (`openrouter`, `openai`, …) |
 | `CURATOR_LLM_API_KEY` | — | key for that endpoint (`DEEPSEEK_*` accepted as aliases) |
 | `CURATOR_PLANNER_MODEL` | — | model for scoping, planning, extension |
 | `CURATOR_SYNTH_MODEL` | — | model for theme sections and the merge |

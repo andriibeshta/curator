@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 from . import __version__, db, pipeline
 from .config import (API_TOKEN, DB_PATH, GRADER_BASE, GRADER_TOKEN, HOST, LDR_BASE, LDR_PASS,
+                     provider_inventory,
                      LDR_USER, LLM_BASE, LLM_KEY, PLANNER_MODEL, PORT, SYNTH_MODEL,
                      RESEARCH_MODEL, RESEARCH_MODEL_PROVIDER, require_llm, secrets)
 from .formats import names as format_names
@@ -180,6 +181,8 @@ class Handler(BaseHTTPRequestHandler):
                                     "db": "ok", "worker": "ok"})
         if not self._auth():
             return self._send(401, {"error": "unauthorized"})
+        if p == "/v1/llm/providers":
+            return self._send(200, provider_inventory(get_runtime().researcher.client.settings()))
         if p == "/v1/formats":
             return self._send(200, {"formats": format_names()})
         if p == "/v1/projects":
