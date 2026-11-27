@@ -15,6 +15,7 @@ Model selection flags on create/approve/synthesize/research/extend:
 from __future__ import annotations
 
 import argparse
+import signal
 import json
 import os
 import sys
@@ -100,7 +101,16 @@ def _body_with_llm(args, extra: dict | None = None) -> dict:
     return body
 
 
+def _sigpipe_default() -> None:
+    """Die quietly when a pipeline reader closes early (status | head)."""
+    try:
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+    except (AttributeError, ValueError):
+        pass
+
+
 def main(argv=None) -> int:
+    _sigpipe_default()
     ap = argparse.ArgumentParser(description="curator client")
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("create"); c.add_argument("topic")

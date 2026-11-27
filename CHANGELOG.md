@@ -2,6 +2,12 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.2 — 2026-11-27
+
+Client CLI restores the SIGPIPE default: `status | head` (and any early-closing reader) exits
+quietly instead of printing a `BrokenPipeError` traceback. Both the shipped `scripts/client.py`
+and the Hermes operational copy are fixed.
+
 ## 0.3.1 — 2026-11-27
 
 Provider selection made usable off DeepSeek: `CURATOR_LLM_PROVIDER` names the provider that
