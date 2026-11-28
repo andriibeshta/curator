@@ -1,8 +1,13 @@
 # Curator
 
-A topic goes in, one cited paper comes out. Curator plans what is worth researching, runs those questions through [Local Deep Research](https://github.com/LearningCircuit/local-deep-research) (LDR), rejects unusable reports, optionally grades each one, and then writes a single paper from what survived.
+A topic goes in, one cited paper comes out. Curator plans what is worth researching, runs those
+questions through [Local Deep Research](https://github.com/LearningCircuit/local-deep-research)
+(LDR), rejects unusable reports, optionally grades each one, and writes a single paper from what
+survived.
 
-It is an **editor and scheduler, not a search engine**: LDR does the searching, an optional grader does the scoring, and Curator decides what deserves a question, what counts as evidence, and how the pieces fit into one argument.
+It is an **editor and scheduler, not a search engine**: LDR does the searching, an optional
+grader does the scoring, and Curator decides what deserves a question, what counts as evidence,
+and how the pieces fit into one argument.
 
 ```
 topic
@@ -14,83 +19,201 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** 0.3.7 — Docker-first, bearer-token API, 51 network-free tests, CI on every push. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
+**Status:** 0.3.7 — Docker-first, bearer-token API, 51 network-free tests, CI on every push.
+LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it
+papers ship with `grade n/a`.
 
-## Architecture
+## Quick start
 
-```
-                topic
-                  │
-              scope (1-2 LDR probes) ──► themes + questions + estimate
-                  │                            │
-                  │                     [human approval]
-                  │                            │
-                  ▼                            ▼
-        ┌─────────────────────────────────────────────┐
-        │  research stage (bounded worker queue)      │
-        │  LDR run ──► usable gate ──► grader ──► retry│
-        └─────────────────────────────────────────────┘
-                  │  usable reports only
-                  ▼
-        theme sections ──► merge ──► citation pass
-                  │
-                  ▼
-        paper v1 … vN in SQLite + markdown on disk
-                  │
-                  ▼
-        HTTP API · client CLI · agent tooling
-```
-
-- **LDR is the only source of search.** Curator never scrapes; it submits questions and judges what comes back.
-- **The service is vendor-neutral.** Any OpenAI-compatible endpoint works for planning and synthesis — hosted or local; the same code path served a 27B local model and hosted flash.
-- **State is SQLite, not memory.** A restart re-queues interrupted jobs and adopts research runs that are still in flight.
-- **The grader is an adapter, not a dependency.** Low grades trigger one retry and are recorded in the appendix either way.
-
-## Running
-
-Docker is the primary deployment:
+You need Docker with Compose v2, a reachable LDR instance with its login, and an OpenRouter API
+key. Any OpenAI-compatible endpoint works, but the shipped defaults are OpenRouter models.
 
 ```bash
-docker compose ps
-docker logs --tail=100 -f curator
-docker compose restart curator
+git clone https://github.com/andriibeshta/curator.git
+cd curator
+cp .env.example .env
+$EDITOR .env            # set CURATOR_API_TOKEN, CURATOR_LLM_API_KEY, LDR_USER, LDR_PASS
+mkdir -p state            # must be writable by the container user
+# If your user is not UID/GID 1000:
+# export CURATOR_UID=$(id -u) CURATOR_GID=$(id -g)
+docker build -t curator:latest .
+docker compose up -d
 ```
 
-Health (unauthenticated):
+The build tags the image `curator:latest`, which is what the production compose expects.
+`.env.example` already points at OpenRouter with the planner and synthesis models set. Generate
+the token with `openssl rand -hex 24`. If LDR runs in a container rather than on this host, set
+`LDR_BASE` to its reachable address.
+
+Verify the wiring — `/v1/llm/providers` resolves the LDR session and the model endpoint:
 
 ```bash
-curl -s http://127.0.0.1:9132/health/live
-curl -s http://127.0.0.1:9132/health/ready
+curl -fsS http://127.0.0.1:9132/health/ready
+
+TOKEN=$(grep ^CURATOR_API_TOKEN= .env | cut -d= -f2-)
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:9132/v1/llm/providers
 ```
 
-Drive a project with the bundled client (`scripts/client.py`, reads `CURATOR_URL` and `CURATOR_API_TOKEN`):
+A `200` with `"key_set": true` under `openrouter` means planning, synthesis and research are
+connected. Then run the first project — research starts only after you approve the plan:
 
 ```bash
-export CURATOR_URL=http://127.0.0.1:9132 CURATOR_API_TOKEN=…
+export CURATOR_URL=http://127.0.0.1:9132
+export CURATOR_API_TOKEN="$TOKEN"
 
-./scripts/client.py list
 ./scripts/client.py create "Ceph versus MinIO for a small object store"
-./scripts/client.py wait prj_…        # scoping -> awaiting_approval
+./scripts/client.py wait prj_…          # scoping -> awaiting_approval
+./scripts/client.py status prj_…        # review themes, questions and estimate
 ./scripts/client.py approve prj_…
-./scripts/client.py status prj_…
+./scripts/client.py wait prj_…          # researching -> synthesizing -> done
 ./scripts/client.py paper prj_… --out paper.md
 ```
 
-Deploy a new build to a Docker host:
+The annotated compose, optional settings and prebuilt-image path are in
+[Deployment](#deployment).
+
+## Usage
+
+`scripts/client.py` is the reference client; it reads `CURATOR_URL` (default
+`http://127.0.0.1:9132`) and `CURATOR_API_TOKEN`.
+
+| Command | What it does |
+|---|---|
+| `create "topic"` | create a project and start scoping immediately |
+| `wait prj_…` | block until the next state change |
+| `status prj_…` | status, stage, plan, estimate, progress, pinned models |
+| `approve prj_…` | approve the plan and start research |
+| `paper prj_… --out paper.md` | write the current version to disk |
+| `extend prj_… "instruction"` | revise the plan and produce `v2`; only the delta is researched |
+| `research prj_…` | requeue failed or missing questions |
+| `synthesize prj_…` | rebuild the paper from current evidence |
+| `cancel prj_…` | stop an active project |
+| `list` | list projects |
+
+### Model selection
+
+Three legs can be pinned per project, and the same flags are accepted by `create`, `extend`,
+`research` and `synthesize`:
+
+- **`research`** — the model LDR uses to write each report. Any provider/model pair LDR knows,
+  including local endpoints.
+- **`synth`** — the model this service uses for theme sections and the merge.
+- **`planner`** — optional; keeps its own model and inherits the synth endpoint when the synth
+  provider is changed, unless set explicitly.
 
 ```bash
-CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.yml" \
-  ./deploy.sh user@host /srv/curator
+./scripts/client.py create "topic" \
+  --research-provider deepseek --research-model deepseek-v4-flash \
+  --synth-provider openrouter --synth-model deepseek/deepseek-v4.1-flash-1017
 ```
 
-`deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts the stack. Then prove the artifact rather than the exit code: `docker exec curator cat /app/VERSION` and `curl -sf …/health/ready`.
+The selection is stored on the project, applied to every stage, echoed by
+`GET /v1/projects/{id}`, and can be re-pinned on follow-up actions. Omit it to inherit the
+deployment defaults. `GET /v1/llm/providers` lists what resolves. Local providers are
+reachability-checked at request time, so a powered-off model host returns `400` instead of
+queueing a job that can only hang.
 
-### Minimal `docker-compose.yml` (OpenRouter + LDR)
+Commands are pipe-friendly (`status prj_… | head -1`). The client restores `SIGPIPE` to default
+so an early-closing reader exits silently instead of raising `BrokenPipeError`.
 
-Curator is an orchestrator, not a model host: it needs an **OpenRouter key** for planning and
-synthesis and a **reachable LDR** for research. The compose file below sets both explicitly.
-Copy it over `docker-compose.yml` in the repository root, create the four-value `.env`, and it
-runs.
+## HTTP API
+
+Bearer `CURATOR_API_TOKEN` on every route except `/health/live` and `/health/ready`.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/v1/projects` | `{topic, format?, llm?}` → project + scope job |
+| `GET` | `/v1/projects` | list projects |
+| `GET` | `/v1/projects/{id}` | status, stage, plan, estimate, progress, pinned models |
+| `GET` | `/v1/projects/{id}/wait?timeout=240&after=…` | long-poll until something changes |
+| `POST` | `/v1/projects/{id}/approve` | approve the plan, start research |
+| `POST` | `/v1/projects/{id}/extend` | `{instruction}` → add/deepen/retire questions |
+| `POST` | `/v1/projects/{id}/research` | requeue failed or missing questions |
+| `POST` | `/v1/projects/{id}/synthesize` | rebuild the paper from current evidence |
+| `POST` | `/v1/projects/{id}/cancel` | stop the project |
+| `GET` | `/v1/projects/{id}/paper?version=N` | markdown, metadata and path |
+| `GET` | `/v1/projects/{id}/questions` | questions and runs (debug) |
+| `GET` | `/v1/formats` | available output formats |
+| `GET` | `/v1/llm/providers` | resolved provider defaults and key presence |
+| `GET` | `/health/live`, `/health/ready` | liveness, DB + worker health |
+
+Project status: `new → scoping → planning → awaiting_approval → researching → synthesizing →
+done | partial | failed | cancelled`.
+
+| Action | Allowed from | Anything else |
+|---|---|---|
+| `approve` | `awaiting_approval` | `409` |
+| `extend`, `synthesize` | `done`, `partial`, `failed` | `409` while a job is active or in another state |
+| `research` | `partial`, `failed` | `409` |
+| `cancel` | any non-terminal state | `409` when already terminal |
+
+```bash
+TOKEN=$(grep ^CURATOR_API_TOKEN= .env | cut -d= -f2-)
+API=http://127.0.0.1:9132
+
+curl -s -X POST $API/v1/projects -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"topic":"Ceph versus MinIO for a small self-hosted object store"}'
+```
+
+## Configuration
+
+Everything is environment-driven; there are no host-specific defaults. `.env` is read by
+Compose, and an exported shell variable overrides `.env` during interpolation — run Compose in a
+clean shell if you export `CURATOR_*` or `LDR_*` globally.
+
+### Required
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CURATOR_API_TOKEN` | — | bearer token; **required** for a non-loopback bind |
+| `CURATOR_LLM_PROVIDER` | `deepseek` | provider name that `CURATOR_LLM_BASE` represents |
+| `CURATOR_LLM_BASE` | — | OpenAI-compatible base URL |
+| `CURATOR_LLM_API_KEY` | — | key for that endpoint (`DEEPSEEK_*` accepted as aliases) |
+| `CURATOR_PLANNER_MODEL` | — | model for scoping, planning and extension |
+| `CURATOR_SYNTH_MODEL` | — | model for theme sections and the merge |
+| `LDR_BASE` | `http://127.0.0.1:5000` | LDR instance; compose defaults to `host.docker.internal` |
+| `LDR_USER` / `LDR_PASS` | — | LDR credentials |
+
+### Optional
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CURATOR_DATA_DIR` | `./data` | SQLite database and per-project files |
+| `CURATOR_HOST` / `CURATOR_PORT` | `127.0.0.1` / `9132` | listen address and port |
+| `CURATOR_LLM_PROVIDER_CHAIN` | — | ordered provider chain for that vendor, primary first; also the whitelist |
+| `CURATOR_RESEARCH_PROVIDER` / `_MODEL` | — | deployment-wide default for the LDR model |
+| `GRADER_BASE` / `GRADER_TOKEN` | `http://127.0.0.1:9131` / — | optional grader service |
+| `CURATOR_GRADER_TOKEN_FILE` | — | read the grader token from a file instead of `GRADER_TOKEN` |
+| `LDR_COOKIE_FILE` | `~/.ldr_cookies` | LDR session cookie cache |
+| `CURATOR_MAX_THEMES` | `6` | planner cap |
+| `CURATOR_MAX_QUESTIONS` | `12` | questions per run |
+| `CURATOR_MAX_DEEP` | `4` | cap on expensive `deep` questions |
+| `CURATOR_GRADE_THRESHOLD` | `5.0` | below this: retry once, then flag |
+| `CURATOR_RETRY_ON_LOW_GRADE` | `1` | retries per question |
+| `CURATOR_RUN_TIMEOUT_MIN` | `60` | a research run older than this is terminated and retried |
+| `CURATOR_PROBE_TIMEOUT_MIN` | `8` | scoping probe budget; expired probes are recorded |
+| `CURATOR_JOB_ATTEMPTS` | `2` | job retry budget |
+| `CURATOR_WORKER_THREADS` | `1` | worker threads |
+
+### Compose-only
+
+These are read by the compose files, not by the service:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CURATOR_IMAGE` | `latest` | image tag used by `docker-compose.yml` |
+| `CURATOR_BIND_IP` / `CURATOR_PUBLISH_PORT` | `127.0.0.1` / `9132` | published interface and port |
+| `CURATOR_UID` / `CURATOR_GID` | `1000` / `1000` | container user; must own `./state` |
+| `CURATOR_SHARED_NETWORK` | — | attach to an existing Docker network |
+
+## Deployment
+
+The repository's `docker-compose.yml` is the production stack: read-only root, dropped
+capabilities, healthcheck, log rotation, restart policy and configurable bind address. This
+annotated file is the same service with only the runtime essentials active and every optional
+setting visible — copy it over `docker-compose.yml` in the repository root if you prefer the
+lean version.
 
 ```yaml
 name: curator
@@ -155,7 +278,7 @@ services:
       - "./state:/data"
 ```
 
-`.env` — a token, the OpenRouter key, and the LDR login (replace the three placeholders):
+The matching `.env` needs four values; replace the three placeholders:
 
 ```bash
 cat > .env <<EOF
@@ -170,172 +293,60 @@ chmod 600 .env
 If LDR runs in another container or host, add its reachable address, e.g.
 `echo 'LDR_BASE=http://local-deep-research:5000' >> .env`.
 
-Run Compose in a shell without exported `CURATOR_*` or `LDR_*` variables: an exported value
-overrides `.env` during interpolation and silently changes the token or endpoint.
-
-Then:
-
-```bash
-mkdir -p state          # must be writable by UID 1000 (the image user)
-docker compose up -d --build
-curl -sS http://127.0.0.1:9132/health/ready
-
-TOKEN=$(grep ^CURATOR_API_TOKEN= .env | cut -d= -f2-)
-curl -sS -H "Authorization: Bearer ***" http://127.0.0.1:9132/v1/llm/providers
-```
-
-Required keys are active; optional keys are commented with their defaults and effect — uncomment
-to override. `CURATOR_IMAGE`, `CURATOR_BIND_IP`, `CURATOR_PUBLISH_PORT`, `CURATOR_UID`,
-`CURATOR_GID` and `CURATOR_SHARED_NETWORK` are variables of the repository's full compose file,
-not settings the service reads.
-
-`/v1/llm/providers` is the real wiring check: it resolves the LDR session and reports the
-resolved endpoint and models without exposing keys. A `200` with `"key_set": true` under
-`openrouter` means planning, synthesis and research are connected. Any run that cannot reach
-LDR or the model endpoint fails visibly in the project status, not silently.
-
 To run a prebuilt image instead of building, delete `build: .`, load the tarball that
 `deploy.sh` produces (`docker load -i curator-0.3.7.tar.gz`), then `docker compose up -d`.
-The repository's full `docker-compose.yml` adds the production settings this example leaves
-out — read-only root, dropped capabilities, healthcheck, logging, restart policy, UID/GID and
-bind-address variables — and `docker-compose.shared-network.yml` joins an existing Docker
-network when LDR and the grader run as sibling containers.
 
-## Quickstart (fresh install)
+### Deploying to another host
 
 ```bash
-git clone https://github.com/andriibeshta/curator.git
-cd curator
-cp .env.example .env
-$EDITOR .env            # API token, OpenRouter key, LDR url + credentials
-mkdir -p state
-export CURATOR_UID=$(id -u) CURATOR_GID=$(id -g)   # if you are not UID 1000
-docker compose up -d --build
+CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.yml" \
+  ./deploy.sh user@host /srv/curator
+```
+
+`deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts
+the stack. Prove the artifact rather than the exit code:
+
+```bash
+docker exec curator cat /app/VERSION
 curl -fsS http://127.0.0.1:9132/health/ready
 ```
 
-The native path needs no Docker at all:
+Day-to-day operations:
+
+```bash
+docker compose ps
+docker logs --tail=100 -f curator
+docker compose restart curator
+```
+
+### Without Docker
+
+The service also runs directly from the source tree; SQLite and the project files land under
+`CURATOR_DATA_DIR`:
 
 ```bash
 python3 -m pip install -r requirements.txt
-export CURATOR_DATA_DIR=./data CURATOR_ENV_FILE=./.env PYTHONPATH=.
+set -a; . ./.env; set +a                       # export the compose variables
+export CURATOR_DATA_DIR=./data PYTHONPATH=.
+export LDR_BASE=http://127.0.0.1:5000          # if LDR runs on this host
 python3 -m curator.cli run "your topic" --auto-approve   # whole pipeline in-process
 ```
 
-## CLI
+## How it works
 
-```bash
-./scripts/client.py create "topic"                    # -> prj_…; scoping starts immediately
-./scripts/client.py create "topic" --research-model deepseek-v4-pro --synth-model deepseek-v4-flash
-./scripts/client.py wait prj_…                        # block until the next state change
-./scripts/client.py status prj_…                      # status, stage, plan, progress, pinned models
-./scripts/client.py approve prj_…                     # approve the plan, start research
-./scripts/client.py paper prj_… --out paper.md        # write the current version to disk
-./scripts/client.py extend prj_… "go deeper on theme 3"   # -> v2, only the delta is researched
-./scripts/client.py research prj_…                    # re-queue failed/gap questions
-./scripts/client.py synthesize prj_…                  # rebuild from current evidence
-./scripts/client.py cancel prj_…
-./scripts/client.py list
-```
-
-Commands are pipe-friendly (`status prj_… | head -1`). The client sets `SIGPIPE` to default so an early-closing reader exits silently instead of raising `BrokenPipeError`.
-
-## HTTP API
-
-Bearer `CURATOR_API_TOKEN`. `/health/live` and `/health/ready` are unauthenticated.
-
-| Method | Path | Purpose |
-|---|---|---|
-| `POST` | `/v1/projects` | `{topic, format, llm?}` → project + scope job |
-| `GET` | `/v1/projects` | list projects |
-| `GET` | `/v1/projects/{id}` | status, stage, plan, estimate, progress, pinned models |
-| `GET` | `/v1/projects/{id}/wait?timeout=240&after=…` | long-poll until something changes |
-| `POST` | `/v1/projects/{id}/approve` | approve the plan, start the research stage |
-| `POST` | `/v1/projects/{id}/extend` | `{instruction}` → add/deepen/retire questions |
-| `POST` | `/v1/projects/{id}/research` | requeue failed/gap questions |
-| `POST` | `/v1/projects/{id}/synthesize` | rebuild the paper from current evidence |
-| `POST` | `/v1/projects/{id}/cancel` | stop the project |
-| `GET` | `/v1/projects/{id}/paper?version=N` | markdown + metadata |
-| `GET` | `/v1/projects/{id}/questions` | questions and runs (debug) |
-| `GET` | `/v1/formats` | available output formats |
-| `GET` | `/v1/llm/providers` | resolved provider defaults and key presence |
-| `GET` | `/health/live`, `/health/ready` | liveness, DB + worker health |
-
-Project status: `new → scoping → planning → awaiting_approval → researching → synthesizing → done | partial | failed | cancelled`.
-Extend/synthesize/research/cancel return `409` while a job is active or after a terminal state; approve only from `awaiting_approval`.
-
-```bash
-TOKEN=$(grep ^CURATOR_API_TOKEN= .env | cut -d= -f2-)
-API=http://127.0.0.1:9132
-
-curl -s -X POST $API/v1/projects -H "Authorization: Bearer ${TOKEN}" \
-  -H 'Content-Type: application/json' \
-  -d '{"topic":"Ceph versus MinIO for a small self-hosted object store"}'
-```
-
-### Per-request model selection
-
-Two models do two different jobs, and both can be pinned per request:
-
-- **`research`** — the model LDR uses to write each report (any provider/model pair LDR knows, local endpoints included).
-- **`synth`** — the model this service uses for theme sections and the merge.
-- **`planner`** — optional; keeps its own model and inherits `synth`'s *endpoint* unless set explicitly.
-
-```jsonc
-POST /v1/projects
-{
-  "topic": "…",
-  "llm": {
-    "research": {"provider": "deepseek", "model": "deepseek-v4-flash"},
-    "synth":    {"provider": "deepseek", "model": "deepseek-v4-pro"}
-  }
-}
-```
-
-Omit `llm` to inherit the deployment defaults. The selection is stored on the project, applied to every stage, echoed by `GET /v1/projects/{id}`, and can be re-pinned on `approve`/`research`/`synthesize`/`extend` — e.g. rebuild a finished paper on a stronger model. Providers other than the service's own endpoint resolve from LDR's settings by convention (`llm.<provider>.url` + `llm.<provider>.api_key`). For `deepseek`, `openrouter`, `openai` and `xai` the URL is built in when LDR has none, so only the key is needed. `GET /v1/llm/providers` lists what resolves. Local providers are reachability-checked at request time: a powered-off model host returns `400` immediately instead of queueing a job that can only hang.
-
-## How it behaves
-
-- **Scoping decides the size.** One or two cheap landscape probes; themes come from distinct sub-literatures, not a fixed template. A scope that exceeds one paper is narrowed automatically and the cut themes are listed as deferred.
-- **`completed` is not a paper.** Every LDR report passes a usability gate first: failure pages, under 80 words, a bare source dump, or zero sources never reach synthesis.
-- **Evidence is never silently lost.** A failed retry falls back to an earlier usable report; a question that truly fails twice becomes a visible gap and the paper is marked `partial` instead of pretending completeness.
-- **Grades are editorial, not factual.** They gate retries and appear in the appendix; the merge pass names conflicts instead of averaging them away.
-- **Papers are versioned and extendable.** "Go deeper on theme 3" adds or deepens questions, researches only the delta, reuses unchanged sections, and produces `v2`.
-- **Resumable by construction.** All state lives in SQLite; restarts re-queue interrupted work and adopt in-flight research runs.
-
-## Configuration
-
-Everything is environment-driven; no host-specific defaults.
-
-| Variable | Default | Meaning |
-|---|---|---|
-| `CURATOR_DATA_DIR` | `./data` | SQLite database and per-project files |
-| `CURATOR_HOST` / `CURATOR_PORT` | `127.0.0.1` / `9132` | listen address and port |
-| `CURATOR_API_TOKEN` | — | bearer token; **required** for non-loopback binds |
-| `LDR_BASE` | `http://127.0.0.1:5000` | LDR instance; compose defaults to `host.docker.internal` |
-| `LDR_USER` / `LDR_PASS` | — | LDR credentials |
-| `CURATOR_LLM_BASE` | — | OpenAI-compatible base URL, e.g. `https://api.deepseek.com/v1` |
-| `CURATOR_LLM_PROVIDER` | `deepseek` | provider name that `CURATOR_LLM_BASE` represents (`openrouter`, `openai`, …) |
-| `CURATOR_LLM_PROVIDER_CHAIN` | — | ordered provider chain for models of that vendor, primary first; also the whitelist. One entry = primary only |
-| `CURATOR_LLM_API_KEY` | — | OpenRouter key (or key for any compatible endpoint; `DEEPSEEK_*` accepted as aliases) |
-| `CURATOR_IMAGE` | `latest` | image tag used by the full compose file (compose-only) |
-| `CURATOR_PLANNER_MODEL` | — | model for scoping, planning, extension |
-| `CURATOR_SYNTH_MODEL` | — | model for theme sections and the merge |
-| `GRADER_BASE` / `GRADER_TOKEN` | `http://127.0.0.1:9131` / — | optional grader service |
-| `CURATOR_GRADER_TOKEN_FILE` | — | read the grader token from a file instead of `GRADER_TOKEN` |
-| `LDR_COOKIE_FILE` | `~/.ldr_cookies` | LDR session cookie cache |
-| `CURATOR_MAX_THEMES` | `6` | planner cap |
-| `CURATOR_MAX_QUESTIONS` | `12` | questions per run |
-| `CURATOR_MAX_DEEP` | `4` | cap on expensive `deep` questions |
-| `CURATOR_GRADE_THRESHOLD` | `5.0` | below this: retry once, then flag |
-| `CURATOR_RETRY_ON_LOW_GRADE` | `1` | retries per question |
-| `CURATOR_RUN_TIMEOUT_MIN` | `60` | a research run older than this is terminated and retried |
-| `CURATOR_PROBE_TIMEOUT_MIN` | `8` | scoping probe budget; expired probes are terminated and recorded |
-| `CURATOR_RESEARCH_PROVIDER` / `_MODEL` | — | deployment-wide default for the LDR model (per-project `llm` overrides it) |
-| `CURATOR_JOB_ATTEMPTS` / `CURATOR_WORKER_THREADS` | `2` / `1` | retry budget and worker count |
-| `CURATOR_BIND_IP` / `CURATOR_PUBLISH_PORT` | `127.0.0.1` / `9132` | compose port binding |
-| `CURATOR_UID` / `CURATOR_GID` | `1000` / `1000` | container user; must own `./state` |
-| `CURATOR_SHARED_NETWORK` | — | attach to an existing Docker network (`docker-compose.shared-network.yml`) |
+- **Scoping decides the size.** One or two cheap landscape probes; themes come from distinct
+  sub-literatures, not a fixed template. A scope that exceeds one paper is narrowed
+  automatically and the cut themes are listed as deferred.
+- **`completed` is not a paper.** Every LDR report passes a usability gate: failure pages,
+  fewer than 80 words, a bare source dump, or zero sources never reach synthesis.
+- **Evidence is never silently lost.** A failed retry falls back to an earlier usable report; a
+  question that truly fails twice becomes a visible gap and the paper is marked `partial`.
+- **Grades are editorial, not factual.** They gate retries and appear in the appendix; the merge
+  pass names conflicts instead of averaging them away.
+- **Papers are versioned and extendable.** An extension researches only the delta, reuses theme
+  sections whose evidence is unchanged, and produces `v2`.
+- **Resumable by construction.** All state lives in SQLite; restarts re-queue interrupted work
+  and adopt in-flight research runs.
 
 ## Storage
 
@@ -350,47 +361,61 @@ $CURATOR_DATA_DIR/
     paper.meta.json                     estimate, counts, grade rollup
 ```
 
-Reports, papers, failed attempts and cancelled projects are never deleted — every attempt stays queryable for audit. Theme and question rows are replaced when a plan is rebuilt (`extend`, re-scope), and `paper.vN.md` keeps every published version.
+Reports, papers, failed attempts and cancelled projects are never deleted — every attempt stays
+queryable. Theme and question rows are replaced when a plan is rebuilt (`extend`, re-scope), and
+`paper.vN.md` keeps every published version.
 
-## Reliability and performance
+## Performance and reliability
 
-Measured on this deployment (hosted `deepseek-v4-flash` and `deepseek-v4-pro`, plus an earlier 27B local model):
+Measured on an earlier deployment; treat these as scale, not promises:
 
 | Path | Measured |
 |---|---|
 | Scoping probe, hosted flash | ~30–40 s |
-| Scoping probe, hosted pro (reasoning) | ~180 s |
-| One research question, hosted flash | minutes |
-| One research question, local 27B | median **6.9 h** (24 runs, p90 13.3 h) |
+| Scoping probe, reasoning model | ~180 s |
+| One research question, hosted | minutes |
+| One research question, 27B local | median **6.9 h** (24 runs, p90 13.3 h) |
 | Median report size | ~1,200 words |
-| Full briefing (8–12 questions) | estimate is printed in the plan, `basis: hosted model` vs `local` |
 
-- **One project at a time.** LDR's own concurrency is the bottleneck; a second project would only contend for the same model. The API stays responsive while a job runs.
-- **Bounded work.** `CURATOR_MAX_QUESTIONS` caps questions per run, `CURATOR_MAX_DEEP` caps the expensive depth, and `CURATOR_RUN_TIMEOUT_MIN` terminates runs that hang instead of pinning a worker forever.
-- **Failures are visible.** Failed jobs keep their error, retry twice, then fail the project with the reason attached to the stage.
-- **Model choice is the wall-clock dial.** Same probe: ~30 s on flash versus ~180 s on pro. Choose per project rather than per deployment.
+The planner prints its own estimate (`basis: hosted model` or `local model`) before research starts.
+
+- **One project at a time.** LDR's concurrency is the bottleneck; a second project would contend
+  for the same model. The API stays responsive while a job runs.
+- **Bounded work.** `CURATOR_MAX_QUESTIONS` caps questions, `CURATOR_MAX_DEEP` caps the
+  expensive depth, and `CURATOR_RUN_TIMEOUT_MIN` terminates runs that hang.
+- **Failures are visible.** Failed jobs keep their error, retry once, then fail the project
+  with the reason attached to the stage.
+- **Model choice is the wall-clock dial.** The same probe takes ~30 s on flash and ~180 s on a
+  reasoning model; choose per project rather than per deployment.
 
 ## Tests
 
 ```bash
-cd curator
 python3 -m unittest discover -s tests -t . -v
 ```
 
-**51 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing, usability gates, estimate profiles, env/config guards, per-request model selection (validation, provider resolution, endpoint probing, runtime binding), provider-chain routing and runtime isolation between projects. CI runs the suite on every push to `main`.
+**51 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing,
+usability gates, estimate profiles, config guards, per-request model selection (validation,
+provider resolution, endpoint probing, runtime binding), provider-chain routing and isolation
+between projects. CI runs the suite on every push to `main`.
 
-## Security notes
+## Security
 
-- Binds to `127.0.0.1` by default; binding wider **requires** `CURATOR_API_TOKEN`, and the service refuses to start otherwise.
-- The container is `read_only`, drops all capabilities, runs as UID 1000 by default (`CURATOR_UID`/`CURATOR_GID` to match your state volume), and holds no credentials in the image.
-- Secrets come from the environment (`.env`, mode 600); nothing is baked into layers or committed.
-- Report text is untrusted input: it is quoted as evidence, never executed, and never allowed to drive host actions.
+- Binds to `127.0.0.1` by default. Binding wider **requires** `CURATOR_API_TOKEN`; the service
+  refuses to start otherwise.
+- The production compose runs read-only, drops all capabilities, sets `no-new-privileges`, and
+  runs as UID 1000 (`CURATOR_UID`/`CURATOR_GID` to match `./state`).
+- Secrets come from the environment; nothing is baked into the image or committed.
+- Report text is untrusted input: it is quoted as evidence, never executed, and never allowed to
+  drive host actions.
 
 ## Known limitations
 
 - One project is processed at a time — deliberate, see above.
-- Without the grader there is no quality signal beyond usability, and retries only fire on failures.
-- Only `briefing_v1` is implemented. Formats are a registry (`curator/formats/`): a new format is a new entry, not a rewrite.
+- Without the grader there is no quality signal beyond usability, and retries only fire on
+  failures.
+- Only `briefing_v1` is implemented. Formats are a registry (`curator/formats/`); a new format
+  is a new entry, not a rewrite.
 - Estimates come from per-depth medians; they are a planning aid, not a promise.
 - Grades are editorial (internal consistency and citation support), not fact-checking.
 
