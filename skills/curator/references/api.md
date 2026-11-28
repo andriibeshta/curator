@@ -29,7 +29,10 @@ one entry per resolvable provider with `key_set` and `source` (`service` or `ldr
 
 `wait` accepts `timeout` up to 300 seconds. It returns when `updated_at` differs from `after`,
 or returns the current state when the timeout expires; a timeout is not an error. Omit `after`
-to return immediately.
+to return immediately. The response is the project detail object, not just a status string.
+
+`POST /v1/projects` returns `201 {"project": {...}}` and starts the scope job. `GET` list
+returns the 50 most recent projects; there is no pagination parameter.
 
 `paper` returns the latest version by default. Versions are assigned in order (`v1`, `v2`, …),
 and the response contains `project_id`, `version`, `meta`, `path` and `content`.
@@ -46,6 +49,9 @@ and the response contains `project_id`, `version`, `meta`, `path` and `content`.
 
 `cancel` marks queued jobs cancelled and terminates open LDR runs; confirm the project reaches
 `cancelled` before deleting anything locally.
+
+Action responses: `approve`, `extend`, `research` and `synthesize` return `202` with a `job_id`
+(and `status` or `requeued` where applicable); `cancel` returns `200 {status, jobs_cancelled}`.
 
 ## Create body
 

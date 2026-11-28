@@ -28,10 +28,8 @@ def _base() -> str:
 
 
 def _token() -> str:
-    token = os.environ.get("CURATOR_API_TOKEN", "").strip()
-    if not token:
-        _fail("CURATOR_API_TOKEN is not set")
-    return token
+    """Bearer token, or empty for a loopback-only service without auth."""
+    return os.environ.get("CURATOR_API_TOKEN", "").strip()
 
 
 def _fail(message: str, code: int = 3) -> NoReturn:
@@ -42,8 +40,9 @@ def _fail(message: str, code: int = 3) -> NoReturn:
 def api(method: str, path: str, body: dict | None = None, *, timeout: float = 60,
         auth: bool = True) -> dict:
     headers = {"Accept": "application/json"}
-    if auth:
-        headers["Authorization"] = f"Bearer {_token()}"
+    token = _token()
+    if auth and token:
+        headers["Authorization"] = f"Bearer {token}"
     data = json.dumps(body).encode() if body is not None else None
     if data is not None:
         headers["Content-Type"] = "application/json"
