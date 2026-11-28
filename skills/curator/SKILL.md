@@ -211,6 +211,7 @@ Use the right recovery action:
 | `400` | missing topic, unknown format, or invalid/no-endpoint model | read the error; list `formats` / `providers`; do not retry blindly |
 | `401` | token missing or mismatched | align `CURATOR_API_TOKEN` with the service |
 | `404` | unknown project, no paper yet, or an older service without a capability route | check the id; wait for synthesis before fetching |
+| `500` | stage or configuration failure on the service | read the project `error` and the service log; fix the cause before retrying |
 | `409` on `approve` | not in `awaiting_approval` | inspect `status`; do not force it |
 | `409` on `extend` / `synthesize` | a job is active, or state is not `done` / `partial` / `failed` | wait for the job, then retry |
 | `409` on `research` | a job is active, or state is not `partial` / `failed` | wait, or use `extend` |
