@@ -364,9 +364,14 @@ python3 -m curator.cli run "your topic" --auto-approve   # whole pipeline in-pro
 - **Grades are editorial, not factual.** They gate retries and appear in the appendix; the merge
   pass names conflicts instead of averaging them away.
 - **Papers are versioned and extendable.** An extension researches only the delta, reuses theme
-  sections whose evidence is unchanged, and produces `v2`.
-- **Resumable by construction.** All state lives in SQLite; restarts re-queue stale jobs and
-  adopt recorded open research runs, so a question with an open run is not submitted again.
+  sections whose evidence is unchanged, and produces `v2`. The active plan is rebuilt from the
+  normalized database rows, and its estimate follows the effective research provider.
+- **Publication is job-idempotent.** Each synthesis job records its paper under a unique
+  `papers.job_id`. The paper row and project version commit together; `paper.meta.json` and
+  `paper.md` are written afterwards and repaired on replay instead of publishing another version.
+- **Resumable by construction.** Restarts re-queue stale jobs and adopt recorded open research
+  runs, so a question with an open run is not submitted again. External calls made before a
+  durable checkpoint are at-least-once and may repeat; they are not exactly-once.
 
 ## Storage
 
@@ -378,7 +383,7 @@ $CURATOR_DATA_DIR/
     sections/<theme_id>.md              theme drafts
     paper.md                            latest version
     paper.vN.md                         every version
-    paper.meta.json                     estimate, counts, grade rollup
+    paper.meta.json                     words, references, unreachable URLs
 ```
 
 Reports, papers, failed attempts and cancelled projects are never deleted — every attempt stays
@@ -404,7 +409,11 @@ The plan includes an estimate (`basis: hosted model` or `local model`) before re
 - **Bounded work.** `CURATOR_MAX_QUESTIONS` caps questions, `CURATOR_MAX_DEEP` caps the
   expensive depth, and `CURATOR_RUN_TIMEOUT_MIN` terminates runs that hang.
 - **Failures are visible.** Failed jobs keep their error, retry once, then fail the project
-  with the reason attached to the stage.
+  with the reason attached to the stage. Submission failures become audited run attempts, and
+  exhausted research leaves a visible gap in a `partial` paper rather than a silent `done`.
+- **Cancellation is guarded, not an all-stage fence.** Recorded runs are terminated, and
+  publication and job completion cannot overwrite a cancellation. Scope/research entry and some
+  plan-completion status writes are not all cancellation-conditional.
 - **Model choice is the wall-clock dial.** The same probe takes ~30 s on flash and ~180 s on a
   reasoning model; choose per project rather than per deployment.
 
@@ -435,6 +444,9 @@ leaked SQLite handle fails the build.
   330 s; `wait` itself is capped at 300 s.
 - Report text is untrusted input: it is quoted as evidence, never executed, and never allowed to
   drive host actions.
+- Citation verification makes outbound HEAD/GET requests and follows redirects without a
+  private-address egress guard. Keep the service on trusted networks or add an egress policy
+  before widening exposure.
 
 ## Known limitations
 
