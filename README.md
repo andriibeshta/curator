@@ -85,6 +85,49 @@ CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.ym
 
 `deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts the stack. Then prove the artifact rather than the exit code: `docker exec curator cat /app/VERSION` and `curl -sf …/health/ready`.
 
+### Minimal `docker-compose.yml`
+
+```yaml
+name: curator
+
+services:
+  curator:
+    image: curator:0.3.7
+    restart: unless-stopped
+    user: "${CURATOR_UID:-1000}:${CURATOR_GID:-1000}"
+    env_file: .env
+    environment:
+      CURATOR_DATA_DIR: /data
+      CURATOR_HOST: 0.0.0.0
+    ports:
+      - "9132:9132"
+    volumes:
+      - ./state:/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9132/health/ready', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+```
+
+Then:
+
+```bash
+mkdir -p state
+docker load -i curator-0.3.7.tar.gz     # or: docker compose up -d --build
+docker compose up -d
+curl -sS http://127.0.0.1:9132/health/ready
+```
+
+For a source build, replace `image: curator:0.3.7` with `build: .` and run
+`docker compose up -d --build`. The repository's full `docker-compose.yml` adds
+read-only root, dropped capabilities, logging limits, and a configurable bind
+address, port and UID/GID.
+
 ## Quickstart (fresh install)
 
 ```bash
