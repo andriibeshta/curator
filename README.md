@@ -1,5 +1,9 @@
 # Curator
 
+<p align="center">
+  <img src="assets/curator-banner.jpeg" alt="Curator — an editor and scheduler for deep AI research" width="100%">
+</p>
+
 A topic goes in, one cited paper comes out. Curator plans what is worth researching, runs those
 questions through [Local Deep Research](https://github.com/LearningCircuit/local-deep-research)
 (LDR), rejects unusable reports, optionally grades each one, and writes a single paper from what

@@ -4,6 +4,7 @@ state/
 .git/
 .github/
 tests/
+assets/
 __pycache__/
 *.pyc
 *.md
