@@ -14,7 +14,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** running in Docker behind a bearer token on a private network (`:9132`). Nine projects so far: three finished papers (at `v1`, `v2` and `v3`), one failure, five cancelled smoke tests. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
+**Status:** 0.3.7 — Docker-first, bearer-token API, 51 network-free tests, CI on every push. LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it papers ship with `grade n/a`.
 
 ## Architecture
 
@@ -141,6 +141,8 @@ Bearer `CURATOR_API_TOKEN`. `/health/live` and `/health/ready` are unauthenticat
 | `POST` | `/v1/projects/{id}/cancel` | stop the project |
 | `GET` | `/v1/projects/{id}/paper?version=N` | markdown + metadata |
 | `GET` | `/v1/projects/{id}/questions` | questions and runs (debug) |
+| `GET` | `/v1/formats` | available output formats |
+| `GET` | `/v1/llm/providers` | resolved provider defaults and key presence |
 | `GET` | `/health/live`, `/health/ready` | liveness, DB + worker health |
 
 Project status: `new → scoping → planning → awaiting_approval → researching → synthesizing → done | partial | failed | cancelled`.
@@ -251,11 +253,11 @@ Measured on this deployment (hosted `deepseek-v4-flash` and `deepseek-v4-pro`, p
 ## Tests
 
 ```bash
-cd ~/.hermes/workspace/curator
+cd curator
 python3 -m unittest discover -s tests -t . -v
 ```
 
-**44 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing, usability gates, estimate profiles, env/config guards, per-request model selection (validation, provider resolution, endpoint probing, runtime binding) and runtime isolation between projects. CI runs the suite on every push to `main`.
+**51 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing, usability gates, estimate profiles, env/config guards, per-request model selection (validation, provider resolution, endpoint probing, runtime binding), provider-chain routing and runtime isolation between projects. CI runs the suite on every push to `main`.
 
 ## Security notes
 
