@@ -12,6 +12,25 @@ class LLMError(RuntimeError):
     pass
 
 
+def provider_routing(model: str, order: list[str] | None = None,
+                     allow_fallbacks: bool | None = None) -> dict | None:
+    """OpenRouter provider preference for models of a matching vendor.
+
+    ``order`` comes from CURATOR_LLM_PROVIDER_ORDER; a model is only routed when
+    its vendor prefix (``deepseek`` in ``deepseek/...``) appears in the list, so
+    an Anthropic planner is never sent a DeepSeek-only preference.
+    """
+    from .config import LLM_ALLOW_FALLBACKS, LLM_PROVIDER_ORDER
+    order = LLM_PROVIDER_ORDER if order is None else order
+    allow = LLM_ALLOW_FALLBACKS if allow_fallbacks is None else allow_fallbacks
+    if not order:
+        return None
+    vendor = model.split("/", 1)[0].strip().lower() if "/" in model else ""
+    if vendor not in [p.lower() for p in order]:
+        return None
+    return {"order": list(order), "allow_fallbacks": bool(allow)}
+
+
 def served_mismatch(requested: str, served: str) -> bool:
     """True when a provider served a different model than the one requested.
 
@@ -39,6 +58,9 @@ class LLM:
             "temperature": temperature,
             "stream": False,
         }
+        routing = provider_routing(self.model)
+        if routing:
+            payload["provider"] = routing
         last = ""
         for i in range(attempts):
             try:
@@ -71,6 +93,11 @@ class LLM:
             served = str(body.get("model") or "")
             if served_mismatch(self.model, served):
                 print(f"[llm] requested {self.model}, provider served {served}", flush=True)
+            if routing:
+                served_by = str(body.get("provider") or "")
+                if served_by and served_by.lower() != routing["order"][0].lower():
+                    print(f"[llm] preferred {routing['order'][0]}, served by {served_by}",
+                          flush=True)
             if not content or not content.strip():
                 last = "empty completion"
                 time.sleep(2 * (i + 1))

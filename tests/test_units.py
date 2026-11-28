@@ -146,3 +146,15 @@ class ServedModelTest(unittest.TestCase):
         self.assertFalse(served_mismatch("deepseek/deepseek-v4.1-flash-1017",
                                          "deepseek/deepseek-v4.1-flash-1017"))
         self.assertFalse(served_mismatch("m", ""))
+
+
+class ProviderRoutingTest(unittest.TestCase):
+    def test_routes_matching_vendor_only(self):
+        from curator.llm import provider_routing
+        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017",
+                                          ["deepseek"], True),
+                         {"order": ["deepseek"], "allow_fallbacks": True})
+        self.assertIsNone(provider_routing("anthropic/claude-haiku-5.5",
+                                           ["deepseek"], True))
+        self.assertIsNone(provider_routing("deepseek/deepseek-v4.1-flash-1017",
+                                           [], True))

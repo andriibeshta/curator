@@ -2,6 +2,14 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.4 — 2026-11-27
+
+OpenRouter provider preference: `CURATOR_LLM_PROVIDER_ORDER` (e.g. `deepseek`) asks OpenRouter
+to serve matching models from those providers first; `CURATOR_LLM_ALLOW_FALLBACKS` controls
+whether it may fall back. Routing is applied only when the model's vendor matches an entry, so
+an Anthropic planner is not sent a DeepSeek preference. A fallback is logged when the preferred
+provider is not the one that served the request.
+
 ## 0.3.3 — 2026-11-27
 
 Provider model drift is now visible: if the endpoint serves a model other than the requested

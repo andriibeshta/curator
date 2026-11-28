@@ -130,6 +130,15 @@ def probe_base(url: str) -> str:
     return re.sub(r"/v1/?$", "", (url or "").rstrip("/"))
 
 # --- Planning / research budget ---------------------------------------------
+# OpenRouter provider preference: e.g. "deepseek" prefers DeepSeek's own
+# serving stack. Applied only to models whose vendor matches an entry, so a
+# mixed deployment (Anthropic planner + DeepSeek synth) is unaffected.
+LLM_PROVIDER_ORDER = [p.strip() for p in
+                      os.environ.get("CURATOR_LLM_PROVIDER_ORDER", "").split(",")
+                      if p.strip()]
+LLM_ALLOW_FALLBACKS = os.environ.get("CURATOR_LLM_ALLOW_FALLBACKS", "true").lower() \
+    not in ("0", "false", "no", "off")
+
 MAX_THEMES = _int("CURATOR_MAX_THEMES", 6)
 MAX_QUESTIONS = _int("CURATOR_MAX_QUESTIONS", 12)
 MAX_DEEP = _int("CURATOR_MAX_DEEP", 4)
