@@ -101,24 +101,55 @@ services:
     image: curator:0.3.7
     env_file: .env
     environment:
+      # --- required: service ---
       CURATOR_DATA_DIR: /data
       CURATOR_HOST: 0.0.0.0
       CURATOR_API_TOKEN: ${CURATOR_API_TOKEN:?set CURATOR_API_TOKEN in .env}
 
-      # OpenRouter: required. One key, two models.
+      # --- required: OpenRouter ---
       CURATOR_LLM_PROVIDER: openrouter
       CURATOR_LLM_BASE: https://openrouter.ai/api/v1
       CURATOR_LLM_API_KEY: ${CURATOR_LLM_API_KEY:?set CURATOR_LLM_API_KEY to your OpenRouter key in .env}
       CURATOR_PLANNER_MODEL: ${CURATOR_PLANNER_MODEL:-anthropic/claude-haiku-5.5}
       CURATOR_SYNTH_MODEL: ${CURATOR_SYNTH_MODEL:-deepseek/deepseek-v4.1-flash-1017}
 
-      # LDR: required. The extra_hosts line lets the default reach a host-run LDR.
+      # --- required: LDR ---
       LDR_BASE: ${LDR_BASE:-http://host.docker.internal:5000}
       LDR_USER: ${LDR_USER:?set LDR_USER in .env}
       LDR_PASS: ${LDR_PASS:?set LDR_PASS in .env}
+
+      # --- optional: provider routing ---
+      # Ordered fallback tiers, primary first; also the whitelist.
+      # CURATOR_LLM_PROVIDER_CHAIN: deepseek,pearl-research
+
+      # --- optional: default research model (a per-project llm block overrides it) ---
+      # CURATOR_RESEARCH_PROVIDER: deepseek
+      # CURATOR_RESEARCH_MODEL: deepseek-v4-flash
+
+      # --- optional: grading (without a grader, papers ship ungraded) ---
+      # GRADER_BASE: http://host.docker.internal:9131  # grader service URL
+      # GRADER_TOKEN: ...                              # grader bearer token
+      # CURATOR_GRADER_TOKEN_FILE: /data/grader_token   # or read it from a file
+      # CURATOR_GRADE_THRESHOLD: 5.0                    # below this: retry once, then flag
+      # CURATOR_RETRY_ON_LOW_GRADE: 1                   # retries per question
+
+      # --- optional: size, timeouts, workers ---
+      # CURATOR_MAX_THEMES: 6                           # themes per paper
+      # CURATOR_MAX_QUESTIONS: 12                       # questions per run
+      # CURATOR_MAX_DEEP: 4                             # cap on expensive depth
+      # CURATOR_RUN_TIMEOUT_MIN: 60                     # kill a hung research run
+      # CURATOR_PROBE_TIMEOUT_MIN: 8                    # scoping probe budget
+      # CURATOR_JOB_ATTEMPTS: 2                         # job retry budget
+      # CURATOR_WORKER_THREADS: 1                       # worker threads
+
+      # --- optional: paths ---
+      # CURATOR_PORT: 9132                              # keep the ports mapping in sync
+      # LDR_COOKIE_FILE: /data/ldr_cookies              # persist the LDR session across restarts
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
+      # Replace with "${CURATOR_BIND_IP:-127.0.0.1}:${CURATOR_PUBLISH_PORT:-9132}:9132"
+      # to choose the host interface and port.
       - "9132:9132"
     volumes:
       - "./state:/data"
@@ -152,6 +183,11 @@ curl -sS http://127.0.0.1:9132/health/ready
 TOKEN=$(grep ^CURATOR_API_TOKEN= .env | cut -d= -f2-)
 curl -sS -H "Authorization: Bearer ***" http://127.0.0.1:9132/v1/llm/providers
 ```
+
+Required keys are active; optional keys are commented with their defaults and effect — uncomment
+to override. `CURATOR_IMAGE`, `CURATOR_BIND_IP`, `CURATOR_PUBLISH_PORT`, `CURATOR_UID`,
+`CURATOR_GID` and `CURATOR_SHARED_NETWORK` are variables of the repository's full compose file,
+not settings the service reads.
 
 `/v1/llm/providers` is the real wiring check: it resolves the LDR session and reports the
 resolved endpoint and models without exposing keys. A `200` with `"key_set": true` under
@@ -282,9 +318,12 @@ Everything is environment-driven; no host-specific defaults.
 | `CURATOR_LLM_PROVIDER` | `deepseek` | provider name that `CURATOR_LLM_BASE` represents (`openrouter`, `openai`, …) |
 | `CURATOR_LLM_PROVIDER_CHAIN` | — | ordered provider chain for models of that vendor, primary first; also the whitelist. One entry = primary only |
 | `CURATOR_LLM_API_KEY` | — | OpenRouter key (or key for any compatible endpoint; `DEEPSEEK_*` accepted as aliases) |
+| `CURATOR_IMAGE` | `latest` | image tag used by the full compose file (compose-only) |
 | `CURATOR_PLANNER_MODEL` | — | model for scoping, planning, extension |
 | `CURATOR_SYNTH_MODEL` | — | model for theme sections and the merge |
 | `GRADER_BASE` / `GRADER_TOKEN` | `http://127.0.0.1:9131` / — | optional grader service |
+| `CURATOR_GRADER_TOKEN_FILE` | — | read the grader token from a file instead of `GRADER_TOKEN` |
+| `LDR_COOKIE_FILE` | `~/.ldr_cookies` | LDR session cookie cache |
 | `CURATOR_MAX_THEMES` | `6` | planner cap |
 | `CURATOR_MAX_QUESTIONS` | `12` | questions per run |
 | `CURATOR_MAX_DEEP` | `4` | cap on expensive `deep` questions |
@@ -295,6 +334,7 @@ Everything is environment-driven; no host-specific defaults.
 | `CURATOR_RESEARCH_PROVIDER` / `_MODEL` | — | deployment-wide default for the LDR model (per-project `llm` overrides it) |
 | `CURATOR_JOB_ATTEMPTS` / `CURATOR_WORKER_THREADS` | `2` / `1` | retry budget and worker count |
 | `CURATOR_BIND_IP` / `CURATOR_PUBLISH_PORT` | `127.0.0.1` / `9132` | compose port binding |
+| `CURATOR_UID` / `CURATOR_GID` | `1000` / `1000` | container user; must own `./state` |
 | `CURATOR_SHARED_NETWORK` | — | attach to an existing Docker network (`docker-compose.shared-network.yml`) |
 
 ## Storage
