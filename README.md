@@ -99,8 +99,6 @@ services:
   curator:
     build: .
     image: curator:0.3.7
-    restart: unless-stopped
-    user: "${CURATOR_UID:-1000}:${CURATOR_GID:-1000}"
     env_file: .env
     environment:
       CURATOR_DATA_DIR: /data
@@ -113,43 +111,17 @@ services:
       CURATOR_LLM_API_KEY: ${CURATOR_LLM_API_KEY:?set CURATOR_LLM_API_KEY to your OpenRouter key in .env}
       CURATOR_PLANNER_MODEL: ${CURATOR_PLANNER_MODEL:-anthropic/claude-haiku-5.5}
       CURATOR_SYNTH_MODEL: ${CURATOR_SYNTH_MODEL:-deepseek/deepseek-v4.1-flash-1017}
-      # First entry is primary; append slugs for ordered fallback tiers.
-      CURATOR_LLM_PROVIDER_CHAIN: ${CURATOR_LLM_PROVIDER_CHAIN:-deepseek}
 
-      # LDR: required. host.docker.internal reaches an LDR running on this host;
-      # for a containerised LDR set its service address instead.
+      # LDR: required. The extra_hosts line lets the default reach a host-run LDR.
       LDR_BASE: ${LDR_BASE:-http://host.docker.internal:5000}
       LDR_USER: ${LDR_USER:?set LDR_USER in .env}
       LDR_PASS: ${LDR_PASS:?set LDR_PASS in .env}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "${CURATOR_BIND_IP:-127.0.0.1}:${CURATOR_PUBLISH_PORT:-9132}:9132"
+      - "9132:9132"
     volumes:
       - "./state:/data"
-    read_only: true
-    tmpfs:
-      - /tmp
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
-    stop_grace_period: 30s
-    healthcheck:
-      test:
-        - CMD
-        - python
-        - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9132/health/ready', timeout=3)"
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 20s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
 ```
 
 `.env` — a token, the OpenRouter key, and the LDR login (replace the three placeholders):
@@ -173,7 +145,7 @@ overrides `.env` during interpolation and silently changes the token or endpoint
 Then:
 
 ```bash
-mkdir -p state
+mkdir -p state          # must be writable by UID 1000 (the image user)
 docker compose up -d --build
 curl -sS http://127.0.0.1:9132/health/ready
 
@@ -188,8 +160,9 @@ LDR or the model endpoint fails visibly in the project status, not silently.
 
 To run a prebuilt image instead of building, delete `build: .`, load the tarball that
 `deploy.sh` produces (`docker load -i curator-0.3.7.tar.gz`), then `docker compose up -d`.
-The repository's full `docker-compose.yml` is the same stack with the bind address, port and
-UID/GID exposed as variables; `docker-compose.shared-network.yml` joins an existing Docker
+The repository's full `docker-compose.yml` adds the production settings this example leaves
+out — read-only root, dropped capabilities, healthcheck, logging, restart policy, UID/GID and
+bind-address variables — and `docker-compose.shared-network.yml` joins an existing Docker
 network when LDR and the grader run as sibling containers.
 
 ## Quickstart (fresh install)
