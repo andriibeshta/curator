@@ -14,9 +14,10 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - name: Unit tests (network-free)
+      - name: Unit tests (network-free, ResourceWarning fails)
         env:
           PYTHONPATH: .
+          PYTHONWARNINGS: "error::ResourceWarning"
         run: python -m unittest discover -s tests -t . -v
 
   hygiene:

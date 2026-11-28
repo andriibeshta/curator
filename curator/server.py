@@ -105,25 +105,34 @@ class Worker:
             elif kind == "research":
                 pipeline.stage_research(rt, project_id)
             elif kind == "synthesize":
-                pipeline.stage_synthesize(rt, project_id)
+                pipeline.stage_synthesize(rt, project_id, job_id=job_id)
             elif kind == "extend":
                 pipeline.stage_extend(rt, project_id, payload.get("instruction", ""))
             else:
                 raise RuntimeError(f"unknown job kind {kind!r}")
-            db.update_job(job_id, status="done", finished_at=db.now(), error=None)
+            if not db.finish_job(job_id, status="done"):
+                print(f"[worker] cancelled {kind} {project_id}", flush=True)
+                return
             print(f"[worker] done {kind} {project_id}", flush=True)
         except Exception as e:  # noqa: BLE001
             error = f"{type(e).__name__}: {e}"
             attempts = int(job.get("attempts") or 0)
             print(f"[worker] FAIL {kind} {project_id}: {error}", flush=True)
             if attempts < self.max_attempts:
-                db.update_job(job_id, status="queued", error=error, started_at=None)
+                # Requeue only while the job is still running: a cancellation
+                # that landed mid-stage must not resurrect cancelled work.
+                if not db.requeue_job(job_id, error):
+                    print(f"[worker] cancelled {kind} {project_id}", flush=True)
+                    return
                 time.sleep(2)
                 self.q.put(job_id)
-            else:
-                db.update_job(job_id, status="failed", finished_at=db.now(), error=error)
+            elif db.finish_job(job_id, status="failed", error=error):
                 db.update_project(project_id, status="failed", stage=f"{kind} failed",
                                   error=error[:500])
+            else:
+                # The project was cancelled while the stage was running; its
+                # verdict is cancellation, not failure.
+                print(f"[worker] cancelled {kind} {project_id}", flush=True)
 
 
 WORKER = Worker()
@@ -197,7 +206,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": True, "service": "curator"})
         if p == "/health/ready":
             try:
-                db.conn().execute("SELECT 1")
+                with db.conn() as c:
+                    c.execute("SELECT 1")
             except Exception as e:  # noqa: BLE001
                 return self._send(503, {"ok": False, "error": f"db: {type(e).__name__}"})
             if not WORKER.alive():

@@ -23,7 +23,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** 0.3.9 — Docker-first, bearer-token API, 54 network-free tests, CI on every push.
+**Status:** 0.3.10 — Docker-first, bearer-token API, 127 network-free tests, CI on every push.
 LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it
 papers ship with `grade n/a`.
 
@@ -237,7 +237,7 @@ name: curator
 services:
   curator:
     build: .
-    image: curator:0.3.9
+    image: curator:0.3.10
     env_file: .env
     environment:
       # --- required: service ---
@@ -310,7 +310,7 @@ If LDR runs in another container or host, add its reachable address, e.g.
 `echo 'LDR_BASE=http://local-deep-research:5000' >> .env`.
 
 To run a prebuilt image instead of building, delete `build: .`, load the tarball that
-`deploy.sh` produces (`docker load -i curator-0.3.9.tar.gz`), then `docker compose up -d`.
+`deploy.sh` produces (`docker load -i curator-0.3.10.tar.gz`), then `docker compose up -d`.
 
 ### Deploying to another host
 
@@ -358,14 +358,15 @@ python3 -m curator.cli run "your topic" --auto-approve   # whole pipeline in-pro
   automatically and the cut themes are listed as deferred.
 - **`completed` is not a paper.** Every LDR report passes a usability gate: failure pages,
   fewer than 80 words, a bare source dump, or zero sources never reach synthesis.
-- **Evidence is never silently lost.** A failed retry falls back to an earlier usable report; a
-  question that truly fails twice becomes a visible gap and the paper is marked `partial`.
+- **Evidence is never silently lost.** A failed retry falls back to an earlier usable report,
+  including one superseded by a low-grade rerun; a question that truly fails twice becomes a
+  visible gap and the paper is marked `partial`.
 - **Grades are editorial, not factual.** They gate retries and appear in the appendix; the merge
   pass names conflicts instead of averaging them away.
 - **Papers are versioned and extendable.** An extension researches only the delta, reuses theme
   sections whose evidence is unchanged, and produces `v2`.
-- **Resumable by construction.** All state lives in SQLite; restarts re-queue interrupted work
-  and adopt in-flight research runs.
+- **Resumable by construction.** All state lives in SQLite; restarts re-queue stale jobs and
+  adopt recorded open research runs, so a question with an open run is not submitted again.
 
 ## Storage
 
@@ -410,13 +411,18 @@ The plan includes an estimate (`basis: hosted model` or `local model`) before re
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -t . -v
+PYTHONWARNINGS=error::ResourceWarning PYTHONPATH=. \
+  python3 -m unittest discover -s tests -t . -v
 ```
 
-**54 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing,
+**127 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing,
 usability gates, estimate profiles, config guards, per-request model selection (validation,
 provider resolution, endpoint probing, runtime binding), provider-chain routing and isolation
-between projects. CI runs the suite on every push to `main`.
+between projects. The newer cases run the pipeline against real SQLite: submission-failure audit
+and retry, superseded-report fallback, extension budgets and plan sync, cancellation and
+publication races, job-idempotent replay, legacy paper-row migration, and connection lifecycle.
+CI runs the suite on every push to `main` with `PYTHONWARNINGS=error::ResourceWarning`, so a
+leaked SQLite handle fails the build.
 
 ## Security
 

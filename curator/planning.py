@@ -55,6 +55,12 @@ PLANNER_SCHEMA = {
     "confidence": "high|medium|low",
 }
 
+# Per-theme cap from the planner contract: 1 to 3 questions per theme.
+MAX_QUESTIONS_PER_THEME = 3
+# Extension additions that do not fit the budget join the plan's deferred list.
+MAX_DEFERRED = 20
+NARROWED_REASON = "narrowed: exceeds single-briefing scope"
+
 
 def probe_query(topic: str, index: int = 0) -> str:
     return PROBE_QUERIES[index % len(PROBE_QUERIES)].format(topic=topic)
@@ -115,6 +121,21 @@ def fingerprint(text: str, params: dict) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
+def clamp_depth(depth, deep_used: int) -> str:
+    """Depth under the shared budget: unknown means standard, deep is capped.
+
+    ``deep_used`` is the number of deep questions already accepted; the caller
+    increments it when this returns ``"deep"``. Both the initial plan and plan
+    extensions use this one policy, so an extension cannot buy extra deep runs.
+    """
+    d = str(depth or "standard").lower()
+    if d not in ("quick", "standard", "deep"):
+        d = "standard"
+    if d == "deep" and deep_used >= MAX_DEEP:
+        return "standard"
+    return d
+
+
 def normalise_plan(raw: dict, topic: str) -> dict:
     """Clamp to budget, assign ids, cap deep questions, keep deferred list."""
     themes_in = [t for t in (raw.get("themes") or []) if isinstance(t, dict) and t.get("title")]
@@ -125,7 +146,7 @@ def normalise_plan(raw: dict, topic: str) -> dict:
     if len(themes_in) > MAX_THEMES:
         for extra in themes_in[MAX_THEMES:]:
             deferred.append({"title": extra.get("title", ""),
-                             "reason": "narrowed: exceeds single-briefing scope"})
+                             "reason": NARROWED_REASON})
         themes_in = themes_in[:MAX_THEMES]
 
     themes: list[dict] = []
@@ -141,20 +162,15 @@ def normalise_plan(raw: dict, topic: str) -> dict:
             "source_types": list(t.get("source_types") or []),
             "questions": [],
         }
-        for q in (t.get("questions") or [])[:3]:
+        for q in (t.get("questions") or [])[:MAX_QUESTIONS_PER_THEME]:
             if total >= MAX_QUESTIONS:
                 break
             text = str(q.get("text") or "").strip()
             if not text:
                 continue
-            depth = str(q.get("depth") or "standard").lower()
-            if depth not in ("quick", "standard", "deep"):
-                depth = "standard"
+            depth = clamp_depth(q.get("depth"), deep_used)
             if depth == "deep":
-                if deep_used >= MAX_DEEP:
-                    depth = "standard"
-                else:
-                    deep_used += 1
+                deep_used += 1
             total += 1
             theme["questions"].append({
                 "qid": f"q{total:02d}",
@@ -172,7 +188,7 @@ def normalise_plan(raw: dict, topic: str) -> dict:
         "topic": topic,
         "themes": themes,
         "scope_note": str(raw.get("scope_note") or "")[:2000],
-        "deferred": deferred[:20],
+        "deferred": deferred[:MAX_DEFERRED],
         "confidence": str(raw.get("confidence") or "medium"),
     }
 

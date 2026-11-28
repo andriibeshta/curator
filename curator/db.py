@@ -1,9 +1,11 @@
 """SQLite storage for curator projects, plans, questions, runs and jobs."""
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import uuid
+from collections.abc import Iterator
 from datetime import datetime, timezone
 
 from .config import DB_PATH
@@ -17,15 +19,29 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:12]}"
 
 
-def conn() -> sqlite3.Connection:
+@contextlib.contextmanager
+def conn() -> Iterator[sqlite3.Connection]:
+    """One short-lived connection: commit on success, roll back, always close.
+
+    Yields the raw connection so ``with conn() as c`` keeps the familiar
+    ``c.execute(...)`` shape while guaranteeing the handle is released even
+    when a caller raises mid-transaction.
+    """
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     c = sqlite3.connect(DB_PATH, timeout=30)
-    c.row_factory = sqlite3.Row
-    c.execute("PRAGMA journal_mode=WAL")
-    c.execute("PRAGMA synchronous=NORMAL")
-    c.execute("PRAGMA busy_timeout=5000")
-    c.execute("PRAGMA foreign_keys=ON")
-    return c
+    try:
+        c.row_factory = sqlite3.Row
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
+        c.execute("PRAGMA busy_timeout=5000")
+        c.execute("PRAGMA foreign_keys=ON")
+        yield c
+        c.commit()
+    except BaseException:
+        c.rollback()
+        raise
+    finally:
+        c.close()
 
 
 def init_db() -> None:
@@ -118,15 +134,28 @@ def init_db() -> None:
           path TEXT NOT NULL,
           created_at TEXT NOT NULL,
           meta_json TEXT,
+          job_id TEXT,
           PRIMARY KEY (project_id, version)
         );
         """)
-    # Additive migration: databases created before per-request LLM selection
-    # have no llm_json column. Never destructive, safe to run on every start.
+    # Additive migrations: databases created before per-request LLM selection
+    # have no llm_json column, and databases created before job-idempotent
+    # publication have no papers.job_id. Never destructive, safe to run on
+    # every start.
     with conn() as c:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(projects)")}
         if "llm_json" not in cols:
             c.execute("ALTER TABLE projects ADD COLUMN llm_json TEXT")
+        paper_cols = {r["name"] for r in c.execute("PRAGMA table_info(papers)")}
+        if "job_id" not in paper_cols:
+            c.execute("ALTER TABLE papers ADD COLUMN job_id TEXT")
+        # Must come after the ALTER: an old papers table without the column
+        # would fail here before it could be upgraded. Partial so the legacy
+        # NULL rows (and job-less local CLI runs) stay valid.
+        c.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_papers_job_id"
+            " ON papers(job_id) WHERE job_id IS NOT NULL"
+        )
 
 
 def _row(row) -> dict | None:
@@ -179,6 +208,21 @@ def update_project(project_id: str, **fields) -> None:
     with conn() as c:
         c.execute(f"UPDATE projects SET {cols} WHERE project_id=?",
                   (*fields.values(), project_id))
+
+
+def begin_stage(project_id: str, status: str, stage: str) -> bool:
+    """Enter a running stage unless the project was cancelled meanwhile.
+
+    A caller's earlier cancellation read can be stale. This conditional write
+    is the authoritative gate (the same rule ``publish_paper`` applies), so a
+    cancel request that landed in between cannot be overwritten by a stage.
+    """
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE projects SET status=?, stage=?, updated_at=?"
+            " WHERE project_id=? AND status!='cancelled'",
+            (status, stage, now(), project_id))
+        return cur.rowcount == 1
 
 
 def list_projects(limit: int = 50) -> list[dict]:
@@ -391,6 +435,31 @@ def update_job(job_id: str, **fields) -> None:
         c.execute(f"UPDATE jobs SET {cols} WHERE job_id=?", (*fields.values(), job_id))
 
 
+def finish_job(job_id: str, *, status: str = "done",
+               error: str | None = None) -> bool:
+    """Mark a running job terminal unless it was cancelled meanwhile.
+
+    Cancellation wins: a job row already set to ``cancelled`` must not be
+    flipped to done/failed by a worker that was mid-stage when the request
+    landed. Returns True when this call performed the transition.
+    """
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE jobs SET status=?, finished_at=?, error=?"
+            " WHERE job_id=? AND status='running'",
+            (status, now(), error, job_id))
+        return cur.rowcount == 1
+
+
+def requeue_job(job_id: str, error: str | None = None) -> bool:
+    """Return a running job to the queue unless it was cancelled meanwhile."""
+    with conn() as c:
+        cur = c.execute(
+            "UPDATE jobs SET status='queued', error=?, started_at=NULL"
+            " WHERE job_id=? AND status='running'", (error, job_id))
+        return cur.rowcount == 1
+
+
 def cancel_project_jobs(project_id: str) -> int:
     with conn() as c:
         cur = c.execute(
@@ -399,12 +468,20 @@ def cancel_project_jobs(project_id: str) -> int:
         return cur.rowcount
 
 
-def has_active_job(project_id: str) -> bool:
-    """True while a job for this project is queued or running."""
+def has_active_job(project_id: str, kind: str | None = None) -> bool:
+    """True while a job for this project is queued or running.
+
+    ``kind`` narrows the check (e.g. only an active synthesis job); callers
+    that omit it keep the original all-kinds behaviour.
+    """
+    sql = ("SELECT 1 FROM jobs WHERE project_id=?"
+           " AND status IN ('queued','running')")
+    params: list[str] = [project_id]
+    if kind is not None:
+        sql += " AND kind=?"
+        params.append(kind)
     with conn() as c:
-        row = c.execute(
-            "SELECT 1 FROM jobs WHERE project_id=? AND status IN ('queued','running') LIMIT 1",
-            (project_id,)).fetchone()
+        row = c.execute(sql + " LIMIT 1", tuple(params)).fetchone()
     return row is not None
 
 
@@ -450,15 +527,6 @@ def recover_stale_jobs() -> int:
 # Papers
 # ---------------------------------------------------------------------------
 
-def add_paper(project_id: str, version: int, path: str, meta: dict) -> None:
-    with conn() as c:
-        c.execute(
-            "INSERT INTO papers (project_id, version, path, created_at, meta_json)"
-            " VALUES (?,?,?,?,?)",
-            (project_id, version, path, now(), json.dumps(meta)),
-        )
-
-
 def get_paper(project_id: str, version: int | None = None) -> dict | None:
     with conn() as c:
         if version is None:
@@ -474,3 +542,63 @@ def get_paper(project_id: str, version: int | None = None) -> dict | None:
     if d:
         d["meta"] = _loads(d.pop("meta_json"), {})
     return d
+
+
+def get_paper_by_job(job_id: str) -> dict | None:
+    """The paper a synthesis job already published, if any (meta decoded)."""
+    if not job_id:
+        return None
+    with conn() as c:
+        row = c.execute("SELECT * FROM papers WHERE job_id=?", (job_id,)).fetchone()
+    d = _row(row)
+    if d:
+        d["meta"] = _loads(d.pop("meta_json"), {})
+    return d
+
+
+class _PublicationCancelled(Exception):
+    """Internal: abort a publication transaction after losing a cancel race."""
+
+
+def publish_paper(project_id: str, version: int, path: str, meta: dict, *,
+                  job_id: str | None = None, status: str = "done",
+                  error: str | None = None) -> bool:
+    """Record one paper version and advance the project pointer atomically.
+
+    The paper row and the project verdict commit in the same transaction, so a
+    crash cannot leave a new version without its pointer (or the reverse). The
+    UPSERT repairs a row left by an earlier crash at the same version — legacy
+    rows with a NULL ``job_id`` included — instead of raising on the primary
+    key; updating in place keeps the row identity that ``INSERT OR REPLACE``
+    would destroy.
+
+    A project cancelled while the paper was being written must not acquire a
+    version row or a done/partial verdict: the conditional project update makes
+    cancellation win, the sentinel rolls the paper insert back, and the call
+    returns False.
+    """
+    ts = now()
+    try:
+        with conn() as c:
+            c.execute(
+                "INSERT INTO papers (project_id, version, path, created_at, meta_json, job_id)"
+                " VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(project_id, version) DO UPDATE SET"
+                " path=excluded.path, meta_json=excluded.meta_json,"
+                " job_id=COALESCE(excluded.job_id, papers.job_id)",
+                (project_id, version, path, ts, json.dumps(meta), job_id),
+            )
+            cur = c.execute(
+                "UPDATE projects SET status=?, stage='finished', paper_version=?,"
+                " error=?, updated_at=? WHERE project_id=? AND status!='cancelled'",
+                (status, version, error, ts, project_id),
+            )
+            if cur.rowcount != 1:
+                row = c.execute("SELECT status FROM projects WHERE project_id=?",
+                                (project_id,)).fetchone()
+                if row is None:
+                    raise RuntimeError(f"project not found: {project_id}")
+                raise _PublicationCancelled()
+    except _PublicationCancelled:
+        return False
+    return True

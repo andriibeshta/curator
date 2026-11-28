@@ -99,8 +99,10 @@ def assemble(topic: str, plan: dict, estimate: dict, sections: list[dict],
              merged: dict, questions: list[dict], fmt: dict) -> tuple[str, dict]:
     """Build the full markdown paper plus assembly metadata."""
     now = dt.datetime.now().strftime("%Y-%m-%d")
-    n_papers = len(questions)
-    n_sources = sum(q.get("sources") or 0 for q in questions)
+    # Retired questions stay in the evidence store but never count as coverage.
+    active = [q for q in questions if q.get("status") != "retired"]
+    n_papers = len(active)
+    n_sources = sum(q.get("sources") or 0 for q in active)
     parts: list[str] = [
         f"# {topic}", "",
         f"*Research briefing — {now} — {n_papers} paper{'s' if n_papers != 1 else ''}, "
@@ -120,6 +122,15 @@ def assemble(topic: str, plan: dict, estimate: dict, sections: list[dict],
     if plan.get("deferred"):
         dropped = "; ".join(f"{d.get('title')} ({d.get('reason')})" for d in plan["deferred"])
         parts.append(f"- Deferred to a later paper: {dropped}")
+    unfinished = [q for q in active if q.get("status") not in ("done", "weak")]
+    if unfinished:
+        detail = ", ".join(f"{q['qid']}={q.get('status')}" for q in unfinished)
+        parts.append(f"- Partial completion: {len(unfinished)} of {n_papers} "
+                     f"research question{'s' if n_papers != 1 else ''} unfinished "
+                     f"({detail}).")
+    elif not active:
+        parts.append("- Partial completion: no active research questions remain "
+                     "(all questions are retired or none were planned).")
     parts += ["", "## Findings", ""]
 
     for s in sections:
@@ -135,12 +146,13 @@ def assemble(topic: str, plan: dict, estimate: dict, sections: list[dict],
 
     if fmt.get("include_appendix"):
         parts += ["## Appendix — research papers", ""]
-        for q in questions:
+        for q in active:
             grade = q.get("grade_overall")
             parts.append(
                 f"- **{q['qid']}** ({q['theme_title']}, {q['depth']}): {q['text']} — "
                 f"{q.get('words') or 0} words, {q.get('sources') or 0} sources, "
-                f"grade {grade if grade is not None else 'n/a'}"
+                f"grade {grade if grade is not None else 'n/a'}, "
+                f"status {q.get('status') or 'unknown'}"
             )
         parts.append("")
 

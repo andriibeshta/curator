@@ -1,7 +1,12 @@
 """Pipeline stages: scope -> plan -> research -> synthesize -> publish.
 
-Every stage is idempotent and reads its input from SQLite, so a restart resumes
-where it stopped instead of starting over.
+Each stage checkpoints its progress in SQLite, so a restart resumes from the
+last committed state instead of starting over. Recovery is not a blanket
+exactly-once guarantee: research run rows are adopted after a restart, a
+synthesis job is recognised by the paper it already published, and external
+LDR/LLM calls made before a durable checkpoint may be repeated. Cancellation
+terminates recorded runs and guards publication and job completion; it is not
+an absolute fence around every stage write.
 """
 from __future__ import annotations
 
@@ -309,19 +314,42 @@ def _reset_orphan_questions(project_id: str) -> None:
             db.update_question(project_id, q["qid"], status="pending")
 
 
+def _cancel_run(rt: "Runtime", run: dict, reason: str) -> None:
+    """Terminate one in-flight research run best effort and close its row."""
+    rid = run.get("research_id")
+    if rid:
+        try:
+            rt.researcher.terminate(rid)
+        except Exception:  # noqa: BLE001 - best effort, still close the row
+            pass
+    db.update_run(run["run_id"], status="cancelled", finished_at=db.now(),
+                  error=reason[:300])
+
+
 def cancel_open_runs(rt: "Runtime", project_id: str) -> int:
     """Terminate and close in-flight research runs for a cancelled project."""
     closed = 0
     for run in db.open_runs(project_id):
-        rid = run.get("research_id")
-        if rid:
-            try:
-                rt.researcher.terminate(rid)
-            except Exception:  # noqa: BLE001 - best effort, still close the row
-                pass
-        db.update_run(run["run_id"], status="cancelled", finished_at=db.now(),
-                      error="project cancelled")
+        _cancel_run(rt, run, "project cancelled")
         closed += 1
+    return closed
+
+
+def cancel_retired_runs(rt: "Runtime", project_id: str) -> int:
+    """Close open runs whose question has been retired.
+
+    Retirement is terminal: a run left open by an older build (or by a race)
+    must never write evidence back onto a question that is no longer planned.
+    """
+    retired = {q["qid"] for q in db.list_questions(project_id)
+               if q["status"] == "retired"}
+    if not retired:
+        return 0
+    closed = 0
+    for run in db.open_runs(project_id):
+        if run["qid"] in retired:
+            _cancel_run(rt, run, "question retired")
+            closed += 1
     return closed
 
 
@@ -336,35 +364,57 @@ def stage_research(rt: Runtime, project_id: str) -> None:
         return
     db.update_project(project_id, status="researching", stage="checking the research LLM")
     ensure_llm(rt)
+    cancel_retired_runs(rt, project_id)
     requeue_failed(project_id)
     _reset_orphan_questions(project_id)
     db.update_project(project_id, stage="submitting questions")
-    submitted_at: dict[str, float] = {}
     last_stage = ""
 
     def submit_pending() -> None:
+        # A pending question may still have an open run after a crash or an
+        # extension; resubmitting it would duplicate the paid LDR work.
+        open_qids = {r["qid"] for r in db.open_runs(project_id)}
         for q in db.list_questions(project_id):
-            if q["status"] != "pending":
+            if q["status"] != "pending" or q["qid"] in open_qids:
                 continue
-            attempts = len([r for r in db.list_runs(project_id) if r["qid"] == q["qid"]])
+            attempt = len([r for r in db.list_runs(project_id) if r["qid"] == q["qid"]]) + 1
             try:
                 rid = rt.researcher.submit(q["text"], q["depth"])
             except Exception as e:  # noqa: BLE001 - recorded, retried next tick
-                db.update_question(project_id, q["qid"], status="failed")
-                db.update_project(project_id, error=f"submit failed for {q['qid']}: {e}")
+                # A submission failure is a failed attempt like any other: keep
+                # the audit row and let the shared retry/gap budget settle it.
+                run_id = db.add_run(project_id, q["qid"], attempt, None, "submitted")
+                reason = f"submit failed: {type(e).__name__}: {e}"
+                _retry_or_gap(rt, project_id, {"run_id": run_id, "qid": q["qid"]}, reason)
+                db.update_project(project_id, error=f"{q['qid']}: {reason}"[:300])
                 continue
-            db.add_run(project_id, q["qid"], attempts + 1, rid, "submitted")
+            db.add_run(project_id, q["qid"], attempt, rid, "submitted")
             db.update_question(project_id, q["qid"], status="researching")
-            submitted_at[q["qid"]] = time.time()
-
-    submit_pending()
 
     while True:
         if _cancelled(project_id):
             cancel_open_runs(rt, project_id)
             return
+        submit_pending()
         open_runs = db.open_runs(project_id)
+        # A run for a question retired after submission must not keep polling;
+        # its evidence can no longer belong to the active plan.
+        retired_qids = {q["qid"] for q in db.list_questions(project_id)
+                        if q["status"] == "retired"}
+        if retired_qids and open_runs:
+            live_runs = []
+            for run in open_runs:
+                if run["qid"] in retired_qids:
+                    _cancel_run(rt, run, "question retired")
+                else:
+                    live_runs.append(run)
+            open_runs = live_runs
         if not open_runs:
+            if any(q["status"] == "pending" for q in db.list_questions(project_id)):
+                # A failed submission requeued work: poll again instead of
+                # closing the stage with questions still waiting.
+                time.sleep(10)
+                continue
             break
         for run in open_runs:
             rid = run["research_id"]
@@ -394,6 +444,11 @@ def stage_research(rt: Runtime, project_id: str) -> None:
                 continue
 
             if status == "completed":
+                # Retirement is terminal even if the run finished first.
+                question = db.get_question(project_id, run["qid"])
+                if question and question["status"] == "retired":
+                    _cancel_run(rt, run, "question retired")
+                    continue
                 report = rt.researcher.fetch(rid)
                 text = report_text(report)
                 sources = count_sources(report)
@@ -414,7 +469,8 @@ def stage_research(rt: Runtime, project_id: str) -> None:
                     grade_note = "grader service unavailable"
                 overall = float(grade.get("overall")) if grade and grade.get("overall") is not None else None
                 d = rt.dir(project_id)
-                (d / "reports" / f"{run['qid']}.a{run['attempt']}.md").write_text(text + "\n")
+                rel = f"reports/{run['qid']}.a{run['attempt']}.md"
+                (d / rel).write_text(text + "\n")
                 (d / "reports" / f"{run['qid']}.a{run['attempt']}.json").write_text(
                     json.dumps(report, indent=1))
                 db.update_run(run["run_id"], status="completed", finished_at=db.now(),
@@ -422,14 +478,17 @@ def stage_research(rt: Runtime, project_id: str) -> None:
                               grade_overall=overall,
                               paper_id=(grade or {}).get("paper_id"),
                               error=grade_note or None,
-                              report_path=f"reports/{run['qid']}.a{run['attempt']}.md")
+                              report_path=rel)
 
                 if overall is not None and overall < GRADE_THRESHOLD and _can_retry(project_id, run):
                     db.update_run(run["run_id"], status="superseded")
                     _queue_retry(project_id, run["qid"], escalate=True)
                 else:
-                    db.update_question(project_id, run["qid"],
-                                       status="weak" if (overall is not None and overall < GRADE_THRESHOLD) else "done")
+                    db.update_question(
+                        project_id, run["qid"],
+                        status=_question_status_for({**run, "status": "completed",
+                                                     "grade_overall": overall,
+                                                     "report_path": rel}))
             else:
                 _retry_or_gap(rt, project_id, run, status)
 
@@ -438,13 +497,20 @@ def stage_research(rt: Runtime, project_id: str) -> None:
         if stage_now != last_stage:
             last_stage = stage_now
             db.update_project(project_id, stage=stage_now)
-        submit_pending()
         time.sleep(10)
+
+    # Low-grade auto-retry can escalate depth without an extension; persist the
+    # plan from the executed rows before synthesis so the two cannot drift. The
+    # estimate stays the original planning-time estimate by design.
+    db.update_project(project_id, plan=sync_plan_from_db(project_id))
 
     prog = progress(project_id)
     gaps = prog["by_status"].get("gap", 0)
     db.update_project(project_id, stage=f"research complete ({prog['settled']}/{prog['total']})")
-    db.add_job(project_id, "synthesize", {"gaps": gaps})
+    # Startup recovery may already have requeued a synthesize job for this
+    # project; a second active one would synthesize the same research twice.
+    if not db.has_active_job(project_id, "synthesize"):
+        db.add_job(project_id, "synthesize", {"gaps": gaps})
 
 
 def db_time(iso: str | None) -> float:
@@ -458,13 +524,34 @@ def _runs_for(project_id: str, qid: str) -> list[dict]:
     return [r for r in db.list_runs(project_id) if r["qid"] == qid]
 
 
+# A run that produced a report we can still synthesise from. ``superseded``
+# rows are completed attempts that lost a low-grade retry, not empty failures.
+USABLE_RUN_STATES = ("completed", "superseded")
+
+
+def _is_usable_run(run: dict | None) -> bool:
+    if run is None:
+        return False
+    return run.get("status") in USABLE_RUN_STATES and bool(run.get("report_path"))
+
+
 def best_run(project_id: str, qid: str) -> dict | None:
-    """A completed run with a report wins over a newer failed attempt."""
+    """Highest-attempt run carrying a report; newer failures never hide it."""
     runs = _runs_for(project_id, qid)
-    usable = [r for r in runs if r["status"] == "completed" and r.get("report_path")]
+    usable = [r for r in runs if _is_usable_run(r)]
     if usable:
         return max(usable, key=lambda r: r["attempt"])
     return runs[-1] if runs else None
+
+
+def _question_status_for(run: dict | None) -> str:
+    """Question status implied by the best evidence still available."""
+    if not _is_usable_run(run):
+        return "gap"
+    grade = run.get("grade_overall")
+    if grade is not None and float(grade) < GRADE_THRESHOLD:
+        return "weak"
+    return "done"
 
 
 def _can_retry(project_id: str, run: dict) -> bool:
@@ -473,7 +560,7 @@ def _can_retry(project_id: str, run: dict) -> bool:
 
 def _queue_retry(project_id: str, qid: str, *, escalate: bool) -> None:
     q = db.get_question(project_id, qid)
-    if not q:
+    if not q or q["status"] == "retired":
         return
     depth = _next_depth(q["depth"]) if escalate else q["depth"]
     params = params_for(depth)
@@ -484,14 +571,17 @@ def _queue_retry(project_id: str, qid: str, *, escalate: bool) -> None:
 
 def _retry_or_gap(rt: Runtime, project_id: str, run: dict, reason: str) -> None:
     db.update_run(run["run_id"], status="failed", finished_at=db.now(), error=reason[:300])
+    question = db.get_question(project_id, run["qid"])
+    if not question or question["status"] == "retired":
+        # Retirement is terminal: a late failure must not turn it into a gap.
+        return
     if _can_retry(project_id, run):
         _queue_retry(project_id, run["qid"], escalate=False)
-    elif any(r["status"] == "completed" and r.get("report_path")
-             for r in _runs_for(project_id, run["qid"])):
-        # a failed re-run must not discard evidence we already have
-        db.update_question(project_id, run["qid"], status="done")
-    else:
-        db.update_question(project_id, run["qid"], status="gap")
+        return
+    # A failed re-run must not discard evidence we already have, including a
+    # report that an earlier attempt produced before being superseded.
+    evidence = best_run(project_id, run["qid"])
+    db.update_question(project_id, run["qid"], status=_question_status_for(evidence))
 
 
 # ---------------------------------------------------------------------------
@@ -507,23 +597,100 @@ def _theme_signature(project: dict, theme: dict, questions: list[dict]) -> str:
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
 
-def stage_synthesize(rt: Runtime, project_id: str) -> None:
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Publish a file in one step so a reader never sees a half-written paper.
+
+    The content lands in a sibling temp file first and is renamed over the
+    destination only after it is closed and complete.
+    """
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+        tmp.replace(path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass  # best effort: keep the original failure visible
+        raise
+
+
+def _restore_versioned_paper(paper_path: Path, previous: str | None) -> None:
+    """Undo this attempt's versioned paper without losing earlier evidence.
+
+    A file that existed before the attempt gets its previous bytes back; a file
+    this attempt created is removed. Best effort: the caller is already raising
+    or returning after a failed publication.
+    """
+    if previous is None:
+        try:
+            paper_path.unlink()
+        except OSError:
+            pass
+    else:
+        try:
+            _write_text_atomic(paper_path, previous)
+        except OSError:
+            pass
+
+
+def _refresh_latest_files(project_id: str, paper: dict, d: Path) -> None:
+    """Finish paper.md/paper.meta.json for an already-committed version.
+
+    A rebuild after a crash between the DB commit and the alias write must not
+    re-run the LLM or bump the version; it only re-points the readable files at
+    the committed version. Replaying an older publication never drags the
+    latest files backwards.
+    """
+    project = db.get_project(project_id)
+    if not project or int(project.get("paper_version") or 0) != int(paper["version"]):
+        return
+    source = Path(paper["path"])
+    if not source.is_file():
+        return
+    text = source.read_text()
+    latest = d / "paper.md"
+    if not latest.is_file() or latest.read_text() != text:
+        _write_text_atomic(latest, text)
+    meta_path = d / "paper.meta.json"
+    meta_text = json.dumps(paper.get("meta") or {}, indent=1)
+    if not meta_path.is_file() or meta_path.read_text() != meta_text:
+        _write_text_atomic(meta_path, meta_text)
+
+
+def stage_synthesize(rt: Runtime, project_id: str, job_id: str | None = None) -> None:
     if _cancelled(project_id):
         return
+    d = rt.dir(project_id)
+    # A retried job that already published must not synthesize version N+1,
+    # and must not flip a finished project back to 'synthesizing'. It may still
+    # finish a paper.md/meta dropped between the DB commit and the alias write.
+    if job_id:
+        published = db.get_paper_by_job(job_id)
+        if published:
+            _refresh_latest_files(project_id, published, d)
+            return
     project = db.get_project(project_id)
     if not project or not project.get("plan"):
         raise RuntimeError(f"project has no plan: {project_id}")
     fmt = get_format(project["format"])
     plan = project["plan"]
-    d = rt.dir(project_id)
-    db.update_project(project_id, status="synthesizing", stage="writing theme sections")
+    if not db.begin_stage(project_id, "synthesizing", "writing theme sections"):
+        return
 
     section_files: list[dict] = []
     question_rows: list[dict] = []
     for theme in db.list_themes(project_id):
         if theme["status"] == "retired":
             continue
-        qs = [q for q in db.list_questions(project_id) if q["theme_id"] == theme["theme_id"]]
+        # Retired questions keep their rows and reports but are no longer part
+        # of the active plan: sections must not discuss them, and a theme left
+        # with none contributes neither a section nor a gap.
+        qs = [q for q in db.list_questions(project_id)
+              if q["theme_id"] == theme["theme_id"] and q["status"] != "retired"]
+        if not qs:
+            continue
         usable_qs = []
         for q in qs:
             run = best_run(project_id, q["qid"])
@@ -566,21 +733,178 @@ def stage_synthesize(rt: Runtime, project_id: str) -> None:
     checks = synthesis.verify_urls(urls)
     meta.update({"references": len(urls),
                  "unreachable": [u for u, c in checks.items() if not c or c >= 400]})
-    paper_path = d / f"paper.v{version}.md"
-    paper_path.write_text(text)
-    (d / "paper.md").write_text(text)
-    (d / "paper.meta.json").write_text(json.dumps(meta, indent=1))
-    db.add_paper(project_id, version, str(paper_path), meta)
 
-    gaps = sum(1 for q in question_rows if q["status"] == "gap")
-    status = "partial" if gaps else "done"
-    db.update_project(project_id, status=status, stage="finished",
-                      paper_version=version, error=None)
+    # Same active set the paper body and appendix were built from, so the
+    # project verdict and the paper's own completion note cannot disagree.
+    unfinished = [q for q in question_rows if q["status"] not in ("done", "weak")]
+    status = "done"
+    error = None
+    if not question_rows:
+        # All-retired or otherwise empty plans must never publish as complete.
+        status = "partial"
+        error = ("no active questions: every planned question is retired, so the "
+                 "paper has no research to report")[:300]
+    elif unfinished:
+        status = "partial"
+        detail = ", ".join(f"{q['qid']}={q['status']}" for q in unfinished)
+        error = f"incomplete research: {detail}"[:300]
+
+    # Cancellation may have landed while the sections and merge were generated.
+    if _cancelled(project_id):
+        return
+
+    # Order matters: versioned paper, atomic DB commit, then latest aliases.
+    # The DB must never point at a missing versioned file, so an orphan vN left
+    # by a crash is acceptable; latest meta/paper.md must never precede the
+    # committed version.
+    paper_path = d / f"paper.v{version}.md"
+    paper_previous = paper_path.read_text() if paper_path.exists() else None
+    try:
+        _write_text_atomic(paper_path, text)
+        # One transaction: the paper row and the project pointer land together.
+        # A cancellation that won the race rolls the row back and returns False.
+        published = db.publish_paper(project_id, version, str(paper_path), meta,
+                                     job_id=job_id, status=status, error=error)
+    except BaseException:
+        _restore_versioned_paper(paper_path, paper_previous)
+        raise
+    if not published:
+        _restore_versioned_paper(paper_path, paper_previous)
+        return
+    # Committed. Alias writes may still fail; a replay of this job repairs them
+    # through _refresh_latest_files without re-running the LLM or bumping the
+    # version.
+    _write_text_atomic(d / "paper.meta.json", json.dumps(meta, indent=1))
+    _write_text_atomic(d / "paper.md", text)
 
 
 # ---------------------------------------------------------------------------
 # Stage: extend
 # ---------------------------------------------------------------------------
+
+def sync_plan_from_db(project_id: str, plan: dict | None = None) -> dict:
+    """Rebuild the active plan structure from SQLite after an extension.
+
+    SQLite is authoritative for themes, questions, ids, texts and depths. The
+    stored plan contributes only what the database does not keep: topic, scope
+    note, deferred list, confidence, per-theme descriptors (density, contested,
+    source_types) and each question's expected evidence by qid. Retired
+    questions stay in the evidence store but never appear in the active plan.
+    """
+    project = db.get_project(project_id) or {}
+    base = dict(plan or project.get("plan") or {})
+    old_themes = {t.get("theme_id"): t for t in (base.get("themes") or [])}
+    old_questions: dict[str, dict] = {}
+    for old_theme in old_themes.values():
+        for q in old_theme.get("questions") or []:
+            if q.get("qid"):
+                old_questions[q["qid"]] = q
+
+    questions_by_theme: dict[str, list[dict]] = {}
+    for q in db.list_questions(project_id):
+        if q["status"] == "retired":
+            continue
+        questions_by_theme.setdefault(q["theme_id"], []).append({
+            "qid": q["qid"],
+            "text": q["text"],
+            "depth": q["depth"],
+            "expected_evidence": str(
+                (old_questions.get(q["qid"]) or {}).get("expected_evidence") or ""),
+        })
+
+    themes: list[dict] = []
+    for theme in db.list_themes(project_id):
+        if theme["status"] == "retired":
+            continue
+        questions = questions_by_theme.get(theme["theme_id"]) or []
+        if not questions:
+            # A theme left without active questions is no longer researched and
+            # would only synthesize as a gap section.
+            continue
+        previous = old_themes.get(theme["theme_id"]) or {}
+        themes.append({
+            "theme_id": theme["theme_id"],
+            "title": theme["title"],
+            "purpose": theme.get("purpose") or "",
+            "density": previous.get("density") or "medium",
+            "contested": bool(previous.get("contested")),
+            "source_types": list(previous.get("source_types") or []),
+            "questions": questions,
+        })
+
+    return {
+        "topic": base.get("topic") or project.get("topic") or "",
+        "themes": themes,
+        "scope_note": base.get("scope_note") or "",
+        "deferred": list(base.get("deferred") or []),
+        "confidence": base.get("confidence") or "medium",
+    }
+
+
+def _extension_operations(raw) -> dict:
+    """Validate and normalise planner output before any state is touched.
+
+    Structural problems raise ``ValueError`` so a malformed response cannot
+    leave a half-applied extension behind. Semantic no-ops (blank text, unknown
+    ids, over-budget asks) are filtered during planning and counted as skipped.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("extension response must be a JSON object")
+
+    def entries(key: str) -> list:
+        value = raw.get(key)
+        if value is None:
+            return []
+        if not isinstance(value, list):
+            raise ValueError(f"{key} must be a list")
+        return value
+
+    ops: dict = {"add_themes": [], "add_questions": [], "deepen": [], "retire": []}
+    for i, theme in enumerate(entries("add_themes")):
+        if not isinstance(theme, dict):
+            raise ValueError(f"add_themes[{i}] must be an object")
+        for field in ("title", "purpose"):
+            if theme.get(field) is not None and not isinstance(theme[field], str):
+                raise ValueError(f"add_themes[{i}].{field} must be a string")
+        raw_questions = theme.get("questions")
+        if raw_questions is None:
+            raw_questions = []
+        if not isinstance(raw_questions, list):
+            raise ValueError(f"add_themes[{i}].questions must be a list")
+        questions = []
+        for j, q in enumerate(raw_questions):
+            if not isinstance(q, dict):
+                raise ValueError(f"add_themes[{i}].questions[{j}] must be an object")
+            if q.get("text") is not None and not isinstance(q["text"], str):
+                raise ValueError(f"add_themes[{i}].questions[{j}].text must be a string")
+            questions.append({"text": (q.get("text") or "").strip(),
+                              "depth": q.get("depth")})
+        ops["add_themes"].append({
+            "title": (theme.get("title") or "").strip(),
+            "purpose": (theme.get("purpose") or "").strip(),
+            "questions": questions,
+        })
+
+    for i, q in enumerate(entries("add_questions")):
+        if not isinstance(q, dict):
+            raise ValueError(f"add_questions[{i}] must be an object")
+        if not isinstance(q.get("theme_id"), str):
+            raise ValueError(f"add_questions[{i}].theme_id must be a string")
+        if q.get("text") is not None and not isinstance(q["text"], str):
+            raise ValueError(f"add_questions[{i}].text must be a string")
+        ops["add_questions"].append({
+            "theme_id": q["theme_id"],
+            "text": (q.get("text") or "").strip(),
+            "depth": q.get("depth"),
+        })
+
+    for key in ("deepen", "retire"):
+        for i, qid in enumerate(entries(key)):
+            if not isinstance(qid, str):
+                raise ValueError(f"{key}[{i}] must be a question id string")
+            ops[key].append(qid.strip())
+    return ops
+
 
 EXTEND_SYSTEM = """You edit the plan of an existing research briefing.
 Return ONLY JSON with any of these keys (omit empty ones):
@@ -596,75 +920,205 @@ def stage_extend(rt: Runtime, project_id: str, instruction: str) -> None:
     if _cancelled(project_id):
         return
     project = db.get_project(project_id)
-    plan = project.get("plan") or {}
+    if not project:
+        raise RuntimeError(f"project not found: {project_id}")
+    plan = dict(project.get("plan") or {})
     themes = db.list_themes(project_id)
     questions = db.list_questions(project_id)
+    active_themes = [t for t in themes if t["status"] != "retired"]
+    active_theme_ids = {t["theme_id"] for t in active_themes}
+    active_questions = [q for q in questions
+                        if q["status"] != "retired" and q["theme_id"] in active_theme_ids]
+    # Only themes that still carry active questions are part of the active plan.
+    # A theme whose last question was retired is dormant: it is neither offered
+    # to the planner nor a valid add_questions target, so it cannot be revived
+    # around MAX_THEMES or lose its descriptors to a defaulted resurrection.
+    theme_ids = {q["theme_id"] for q in active_questions}
     context = {
         "themes": [{"theme_id": t["theme_id"], "title": t["title"], "purpose": t["purpose"],
                     "questions": [{"qid": q["qid"], "text": q["text"], "depth": q["depth"],
                                    "status": q["status"]}
-                                  for q in questions if q["theme_id"] == t["theme_id"]]}
-                   for t in themes],
+                                  for q in active_questions if q["theme_id"] == t["theme_id"]]}
+                   for t in active_themes if t["theme_id"] in theme_ids],
     }
+    # Resolve the estimate basis before the paid planner call: a settings
+    # failure must not buy a planner response that is then discarded.
+    provider, _model = _effective_research_model(rt)
+    profile = "local" if is_local_provider(provider) else "fast"
     raw = rt.planner.json([
         {"role": "system", "content": EXTEND_SYSTEM},
         {"role": "user", "content": f"TOPIC: {project['topic']}\nPLAN:\n"
                                     f"{json.dumps(context, indent=1)}\n\nINSTRUCTION: {instruction}"},
     ], max_tokens=3000)
 
-    next_num = max([int(q["qid"][1:]) for q in questions if q["qid"].startswith("q")] or [0])
+    # Preflight: validate every operation before the first DB write or external
+    # termination. A malformed response therefore cannot leave a partial plan.
+    ops = _extension_operations(raw)
+
+    skipped = 0
+    by_qid = {q["qid"]: q for q in active_questions}
+    retire_order: list[str] = []
+    seen_retire: set[str] = set()
+    remaining_active = len(active_questions)
+    for qid in ops["retire"]:
+        if qid in seen_retire or qid not in by_qid:
+            skipped += 1
+            continue
+        seen_retire.add(qid)
+        if remaining_active <= 1:
+            # Keep at least one active question: an empty plan would publish a
+            # zero-question paper as if the research were complete.
+            skipped += 1
+            continue
+        retire_order.append(qid)
+        remaining_active -= 1
+
+    # Retirements are applied first, so retiring old work frees question,
+    # theme and deep slots for the additions in this same response.
+    retired = set(retire_order)
+    remaining_questions = [q for q in active_questions if q["qid"] not in retired]
+    projected_depth = {q["qid"]: q["depth"] for q in remaining_questions}
+    per_theme: dict[str, int] = {}
+    for q in remaining_questions:
+        per_theme[q["theme_id"]] = per_theme.get(q["theme_id"], 0) + 1
+    plan_theme_ids = set(per_theme)
+    question_count = len(remaining_questions)
+    deep_used = sum(1 for depth in projected_depth.values() if depth == "deep")
+    theme_count = len(plan_theme_ids)
+
+    deepen_order: list[str] = []
+    seen_deepen: set[str] = set()
+    for qid in ops["deepen"]:
+        if qid in seen_deepen or qid not in projected_depth:
+            skipped += 1
+            continue
+        seen_deepen.add(qid)
+        if projected_depth[qid] == "deep":
+            # Already at the deepest level: nothing to requeue.
+            skipped += 1
+            continue
+        next_depth = _next_depth(projected_depth[qid])
+        if next_depth == "deep":
+            if deep_used >= planning.MAX_DEEP:
+                # Explicit deepening shares the plan's total deep budget.
+                skipped += 1
+                continue
+            deep_used += 1
+        projected_depth[qid] = next_depth
+        deepen_order.append(qid)
+
+    next_num = max([int(q["qid"][1:]) for q in questions
+                    if q["qid"].startswith("q") and q["qid"][1:].isdigit()] or [0])
     next_theme = max([int(t["theme_id"][1:]) for t in themes
                       if t["theme_id"][1:].isdigit()] or [0])
-    added = 0
+    deferred = list(plan.get("deferred") or [])
+    added_themes: list[dict] = []
+    added_questions: list[dict] = []
+    applied = len(retire_order) + len(deepen_order)
 
-    for t in raw.get("add_themes") or []:
+    for theme in ops["add_themes"]:
+        title = theme["title"][:200]
+        requested = theme["questions"]
+        if not title or not any(q["text"] for q in requested):
+            # Match the initial planner: a theme without a usable question is
+            # not added at all, so it cannot become an empty gap section.
+            skipped += 1
+            continue
+        if theme_count >= planning.MAX_THEMES or question_count >= planning.MAX_QUESTIONS:
+            deferred.append({"title": title, "reason": planning.NARROWED_REASON})
+            skipped += 1
+            continue
         next_theme += 1
-        tid = f"t{next_theme:02d}"
-        db.add_theme(project_id, {
-            "theme_id": tid, "title": t.get("title", "New theme"),
-            "purpose": t.get("purpose", ""), "status": "pending"})
-        plan["themes"].append({"theme_id": tid, "title": t.get("title", ""),
-                               "purpose": t.get("purpose", ""), "questions": []})
-        for q in (t.get("questions") or [])[:3]:
+        theme_id = f"t{next_theme:02d}"
+        theme_count += 1
+        plan_theme_ids.add(theme_id)
+        per_theme[theme_id] = 0
+        theme_questions: list[dict] = []
+        for q in requested:
+            if (not q["text"] or question_count >= planning.MAX_QUESTIONS
+                    or per_theme[theme_id] >= planning.MAX_QUESTIONS_PER_THEME):
+                skipped += 1
+                continue
             next_num += 1
-            qid = f"q{next_num:02d}"
-            depth = q.get("depth") if q.get("depth") in DEPTH_ORDER else "standard"
-            params = params_for(depth)
-            db.upsert_question(project_id, {"qid": qid, "theme_id": tid, "position": next_num,
-                                            "text": q.get("text", ""), "depth": depth,
-                                            "params": params,
-                                            "fingerprint": planning.fingerprint(q.get("text", ""), params)})
-            added += 1
+            depth = planning.clamp_depth(q["depth"], deep_used)
+            if depth == "deep":
+                deep_used += 1
+            theme_questions.append({"qid": f"q{next_num:02d}",
+                                    "text": q["text"], "depth": depth})
+            per_theme[theme_id] += 1
+            question_count += 1
+        added_themes.append({"theme_id": theme_id, "title": title,
+                             "purpose": theme["purpose"][:1000],
+                             "questions": theme_questions})
+        applied += 1 + len(theme_questions)
 
-    for q in raw.get("add_questions") or []:
-        theme_id = q.get("theme_id")
-        if not any(t["theme_id"] == theme_id for t in themes):
+    for question in ops["add_questions"]:
+        text = question["text"]
+        theme_id = question["theme_id"]
+        if not text or theme_id not in plan_theme_ids:
+            # Dormant themes stay dormant (including a theme whose last question
+            # is retired in this same response); add_themes is the revival path.
+            skipped += 1
+            continue
+        if (question_count >= planning.MAX_QUESTIONS
+                or per_theme.get(theme_id, 0) >= planning.MAX_QUESTIONS_PER_THEME):
+            skipped += 1
             continue
         next_num += 1
+        depth = planning.clamp_depth(question["depth"], deep_used)
+        if depth == "deep":
+            deep_used += 1
         qid = f"q{next_num:02d}"
-        depth = q.get("depth") if q.get("depth") in DEPTH_ORDER else "standard"
-        params = params_for(depth)
-        db.upsert_question(project_id, {"qid": qid, "theme_id": theme_id, "position": next_num,
-                                        "text": q.get("text", ""), "depth": depth,
-                                        "params": params,
-                                        "fingerprint": planning.fingerprint(q.get("text", ""), params)})
-        added += 1
+        added_questions.append({"qid": qid, "theme_id": theme_id,
+                                "text": text, "depth": depth})
+        per_theme[theme_id] = per_theme.get(theme_id, 0) + 1
+        question_count += 1
+        applied += 1
 
-    for qid in raw.get("deepen") or []:
-        q = db.get_question(project_id, qid)
-        if q:
-            _queue_retry(project_id, qid, escalate=True)
-            added += 1
+    final_depths = list(projected_depth.values())
+    final_depths.extend(q["depth"] for theme in added_themes for q in theme["questions"])
+    final_depths.extend(q["depth"] for q in added_questions)
+    est = planning.estimate_from_depths(final_depths,
+                                        plan.get("confidence", "medium"),
+                                        profile=profile)
 
-    for qid in raw.get("retire") or []:
+    # Single apply phase, in the validated order: retirements first (freeing
+    # caps), then additions, then explicit deepening.
+    for qid in retire_order:
         db.update_question(project_id, qid, status="retired")
+        for run in db.open_runs(project_id):
+            if run["qid"] == qid:
+                _cancel_run(rt, run, "question retired")
 
-    depths = [q["depth"] for q in db.list_questions(project_id) if q["status"] != "retired"]
-    est = planning.estimate_from_depths(depths, plan.get("confidence", "medium"))
+    def store_question(qid: str, theme_id: str, text: str, depth: str) -> None:
+        params = params_for(depth)
+        db.upsert_question(project_id, {
+            "qid": qid, "theme_id": theme_id, "position": int(qid[1:]),
+            "text": text, "depth": depth, "params": params,
+            "fingerprint": planning.fingerprint(text, params),
+        })
+
+    for theme in added_themes:
+        db.add_theme(project_id, {
+            "theme_id": theme["theme_id"], "title": theme["title"],
+            "purpose": theme["purpose"], "status": "pending"})
+        for q in theme["questions"]:
+            store_question(q["qid"], theme["theme_id"], q["text"], q["depth"])
+    for q in added_questions:
+        store_question(q["qid"], q["theme_id"], q["text"], q["depth"])
+    for qid in deepen_order:
+        _queue_retry(project_id, qid, escalate=True)
+
+    # One sync after every mutation: the stored plan must describe the research
+    # that will actually run, not the pre-extension structure.
+    plan["deferred"] = deferred[:planning.MAX_DEFERRED]
+    plan = sync_plan_from_db(project_id, plan)
     db.update_project(project_id, plan=plan, estimate=est,
-                      stage=f"extension applied ({added} changes)")
+                      stage=f"extension applied ({applied} applied, "
+                            f"{skipped} skipped)")
     pending = [q for q in db.list_questions(project_id) if q["status"] == "pending"]
     if pending:
-        db.add_job(project_id, "research")
-    else:
+        if not db.has_active_job(project_id, "research"):
+            db.add_job(project_id, "research")
+    elif not db.has_active_job(project_id, "synthesize"):
         db.add_job(project_id, "synthesize")

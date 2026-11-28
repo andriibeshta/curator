@@ -1,6 +1,30 @@
 # Changelog
 
-Released versions, newest first. Tags mark released images.
+Version history, newest first. Tags mark released images.
+
+## 0.3.10 — 2026-11-28
+
+Research and publication state are now consistent across failure, restart and cancellation:
+
+- A failed LDR submission is recorded as a run attempt and handled by the shared retry/gap
+  budget instead of failing the question outright; exhausted work stays a visible gap and the
+  paper publishes `partial`.
+- A report superseded by a low-grade retry stays usable: if the retry or deepening fails, the
+  question falls back to the earlier evidence rather than becoming a gap. Reports remain on disk.
+- Publication is job-idempotent and atomic: `papers.job_id` (additive migration, partial unique
+  index) identifies the version a synthesis job produced; the paper row and project pointer
+  commit in one transaction; a job replay repairs `paper.md`/`paper.meta.json` without creating
+  a new version; cancellation rolls the row back.
+- Extension applies a validated plan in one pass: retirements free question, theme and deep-run
+  budget before additions, caps are shared with the initial plan, the active plan is rebuilt from
+  SQLite, and the estimate is recomputed from the resulting depths and effective research
+  provider.
+- Cancellation and completion guards: a cancelled job cannot be marked done, failed or requeued;
+  synthesis checks cancellation before publishing; open runs for cancelled or retired questions
+  are terminated and closed; a pending question with an open run is not resubmitted; an
+  all-retired plan publishes `partial`, not `done`.
+- SQLite connections are context-managed and always closed, so the suite is clean under
+  `PYTHONWARNINGS=error::ResourceWarning` (127 tests).
 
 ## 0.3.9 — 2026-11-28
 
