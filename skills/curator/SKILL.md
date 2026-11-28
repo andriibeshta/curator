@@ -31,6 +31,23 @@ Do not use it for quick lookups or single facts — use ordinary web tools or a 
 path instead. Ingesting the paper into a knowledge base is a separate decision; never do it
 unless the user asks.
 
+## How it works
+
+1. **Scope** — one or two landscape probes through LDR identify the sub-literatures and the
+   realistic size of the topic.
+2. **Plan** — themes become questions, each with a depth (`quick`, `standard`, `deep`), plus a
+   paper-count and wall-clock estimate. This is the approval gate.
+3. **Research** — each question runs through LDR. Failure pages, reports under 80 words, bare
+   source dumps and source-less reports are rejected; a low grade can trigger one deeper retry.
+4. **Write** — one section per theme is written from its usable reports with citations; a merge
+   pass adds the executive summary, cross-theme synthesis, conflicts and open questions.
+5. **Publish** — a versioned Markdown briefing with a numbered reference list and evidence
+   appendix. Extensions add a new version rather than overwriting the old one.
+
+The service owns submission, retries, grading and SQLite state; callers never submit LDR jobs
+directly. Grades are editorial signals (internal consistency and citation support), not
+fact-checking.
+
 ## Install and configure
 
 1. Put this directory where the harness loads skills. This skill assumes a running Curator
@@ -39,7 +56,7 @@ unless the user asks.
 3. Export the service configuration:
 
 ```bash
-export CURATOR_URL="http://127.0.0.1:9132"     # your service base URL
+export CURATOR_URL="http://127.0.0.1:9132"     # service root, no /v1 suffix
 export CURATOR_API_TOKEN="..."                  # required unless loopback-only without auth
 ```
 
@@ -50,6 +67,10 @@ python3 scripts/curator_client.py health
 python3 scripts/curator_client.py formats
 python3 scripts/curator_client.py providers
 ```
+
+Deployment settings — models, budgets, timeouts, provider keys and the grader — belong to the
+service operator. Callers configure only `CURATOR_URL`, the token, optional per-project model
+flags and the output format.
 
 `health` exits non-zero when the service or database is down. `formats` lists the output formats
 this deployment supports. `providers` lists resolved LLM providers and whether each has a key;
@@ -69,9 +90,11 @@ for the token; never guess credentials.
 python3 scripts/curator_client.py create "<topic>"
 ```
 
-This prints the project id (`prj_…`) and starts scoping (typically 1–3 minutes). Creating starts
-one or two scoping probes and spends a small amount; approval spends the full research budget,
-so cancel before approval if the plan is wrong. Do not announce a plan before the status is
+This prints the project id (`prj_…`) and starts scoping (typically 1–3 minutes). Phrase the topic
+as a concrete question or decision, not a single word; one topic per project. The service narrows
+a scope that exceeds one paper and lists the cut themes as deferred. Creating starts one or two
+scoping probes and spends a small amount; approval spends the full research budget, so cancel
+before approval if the plan is wrong. Do not announce a plan before the status is
 `awaiting_approval`. A full run is typically 10–45 minutes, and hours on slow local models; keep
 the session alive and treat elapsed time as normal, not as failure.
 
@@ -87,7 +110,7 @@ so call it again. When the status is `awaiting_approval`, show the user a compac
 
 - themes and their questions, with depth (`quick`, `standard`, `deep`)
 - the estimate: paper count, wall-clock range, confidence and basis (`hosted model` / `local model`)
-- deferred themes from auto-narrowing, if any
+- the scope note and deferred themes from auto-narrowing, if any
 - pinned models, if the user requested them
 
 Then ask one question: approve as-is, or cancel and recreate with a narrower topic or different
@@ -117,10 +140,30 @@ python3 scripts/curator_client.py paper <project_id> --out <slug>.md
 ```
 
 Show the executive summary in chat, give the saved path and paper version, and mention the
-evidence count or gaps when present. Offer to quote specific sections instead of pasting the
-whole paper. Papers are Markdown with a numbered reference list and an evidence appendix. Use
-`--version N` to retrieve an older version; `meta.unreachable` lists URLs that failed
-verification, so mention it when non-empty.
+evidence count or gaps when present. Choose a writable path in the user's workspace for `--out`
+and tell them where it landed. Offer to quote specific sections instead of pasting the whole
+paper. Papers are Markdown with a numbered reference list and an evidence appendix; convert to
+PDF separately if the user asks. Use `--version N` to retrieve an older version;
+`meta.unreachable` lists URLs that failed verification, so mention it when non-empty.
+
+## Communicating with the user
+
+- **At create:** say scoping started and roughly how long it takes. Do not narrate internal
+  stages or poll visibly; one status line is enough.
+- **At plan:** present the compact plan, the estimate range/confidence/basis, the scope note and
+  deferred themes. Ask one question: approve, or cancel and recreate with a narrower scope. Do
+  not ask the user to pick question counts or depths.
+- **During research:** post one milestone per state change (`researching 4/10`, `synthesizing`),
+  not a stream of updates.
+- **At delivery:** executive summary first, then path, version, citation count and any gaps or
+  unreachable URLs. Offer sections; never paste the whole paper.
+- **On failure:** say what failed, what evidence is intact, and the recovery you propose. Never
+  silently retry or claim completion.
+- **On partial:** name the missing themes/questions and offer `research`; do not present it as a
+  complete paper.
+- **If the user changes topic or scope mid-run:** cancel and create a new project. There is no
+  pre-approval plan editor.
+- **If the user asks a quick factual question:** do not launch Curator; use a quick tool.
 
 ## Commands
 
@@ -197,6 +240,8 @@ paper becomes `v2`. Never create a new project to go deeper.
 
 Use the right recovery action:
 
+- **failed during scoping or planning** → there is no plan to research; read `error`, fix the
+  service or credentials, cancel the project and create a new one
 - **failed during research** → read `error`, fix the cause, then `research` (or `extend` if the
   plan needs changing)
 - **failed during synthesis** → the reports are intact; fix the cause and `synthesize`, never
