@@ -2,6 +2,13 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.8 — 2026-11-28
+
+Production pre-flight: pinned the Python base-image digest and every Python dependency;
+bounded HTTP requests (1 MiB bodies, 32 concurrent connections, 330 s socket timeout) and
+switched the bearer comparison to `hmac.compare_digest`; made the runtime fixture independent
+of ambient environment variables. The portable agent skill ships with this release.
+
 ## 0.3.7 — 2026-11-27
 
 Removed the provider-filter helper script and the `CURATOR_LLM_ALLOW_FALLBACKS` toggle. The

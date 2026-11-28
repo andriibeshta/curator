@@ -39,9 +39,11 @@ class _Researcher:
 
 
 def _runtime() -> pipeline.Runtime:
+    # Use the resolved service endpoint so this fixture stays valid when the
+    # ambient environment (CI vs a dev shell) supplies different values.
     return pipeline.Runtime(_Researcher(), object(),
-                            LLM("https://api.deepseek.com/v1", "k", "planner-model"),
-                            LLM("https://api.deepseek.com/v1", "k", "synth-model"))
+                            LLM(LLM_BASE, LLM_KEY, "planner-model"),
+                            LLM(LLM_BASE, LLM_KEY, "synth-model"))
 
 
 class TestProviderHelpers(unittest.TestCase):

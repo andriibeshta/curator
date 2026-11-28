@@ -19,7 +19,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** 0.3.7 — Docker-first, bearer-token API, 51 network-free tests, CI on every push.
+**Status:** 0.3.8 — Docker-first, bearer-token API, 54 network-free tests, CI on every push.
 LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it
 papers ship with `grade n/a`.
 
@@ -233,7 +233,7 @@ name: curator
 services:
   curator:
     build: .
-    image: curator:0.3.7
+    image: curator:0.3.8
     env_file: .env
     environment:
       # --- required: service ---
@@ -306,7 +306,7 @@ If LDR runs in another container or host, add its reachable address, e.g.
 `echo 'LDR_BASE=http://local-deep-research:5000' >> .env`.
 
 To run a prebuilt image instead of building, delete `build: .`, load the tarball that
-`deploy.sh` produces (`docker load -i curator-0.3.7.tar.gz`), then `docker compose up -d`.
+`deploy.sh` produces (`docker load -i curator-0.3.8.tar.gz`), then `docker compose up -d`.
 
 ### Deploying to another host
 
@@ -407,7 +407,7 @@ The plan includes an estimate (`basis: hosted model` or `local model`) before re
 python3 -m unittest discover -s tests -t . -v
 ```
 
-**51 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing,
+**54 network-free tests** cover JSON extraction, plan clamping and IDs, citation collapsing,
 usability gates, estimate profiles, config guards, per-request model selection (validation,
 provider resolution, endpoint probing, runtime binding), provider-chain routing and isolation
 between projects. CI runs the suite on every push to `main`.
@@ -419,6 +419,8 @@ between projects. CI runs the suite on every push to `main`.
 - The production compose runs read-only, drops all capabilities, sets `no-new-privileges`, and
   runs as UID 1000 (`CURATOR_UID`/`CURATOR_GID` to match `./state`).
 - Secrets come from the environment; nothing is baked into the image or committed.
+- The API caps request bodies at 1 MiB, concurrent connections at 32, and socket reads at
+  330 s; `wait` itself is capped at 300 s.
 - Report text is untrusted input: it is quoted as evidence, never executed, and never allowed to
   drive host actions.
 

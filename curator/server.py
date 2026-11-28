@@ -1,6 +1,7 @@
 """HTTP API and worker for the curator service."""
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import queue
@@ -23,6 +24,12 @@ from .research import Grader, Researcher
 TOKEN = API_TOKEN
 _RUNTIME: pipeline.Runtime | None = None
 _RUNTIME_LOCK = threading.Lock()
+
+# Request policy: a localhost API still needs finite limits. Bodies are JSON
+# commands (topic, instruction, llm object), so 1 MiB is generous.
+MAX_BODY_BYTES = 1024 * 1024
+MAX_CONNECTIONS = 32
+REQUEST_TIMEOUT_S = 330  # > the 300 s wait ceiling, with margin
 
 
 def get_runtime() -> pipeline.Runtime:
@@ -128,6 +135,7 @@ def _now_ts() -> str:
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "curator/" + __version__
+    timeout = REQUEST_TIMEOUT_S
 
     # -- helpers -------------------------------------------------------
     def _auth(self) -> bool:
@@ -135,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
             # No token configured: allow loopback only, never a remote caller.
             return self.client_address[0] in ("127.0.0.1", "::1")
         header = self.headers.get("Authorization", "")
-        return header == f"Bearer {TOKEN}"
+        return hmac.compare_digest(header, f"Bearer {TOKEN}")
 
     def _send(self, code: int, body, content_type: str = "application/json") -> None:
         if not isinstance(body, (bytes, bytearray)):
@@ -149,16 +157,33 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self):
         return urlparse(self.path)
 
-    def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+    def _body(self) -> dict | None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self._send(400, {"error": "invalid Content-Length"})
+            return None
+        if length < 0:
+            self._send(400, {"error": "invalid Content-Length"})
+            return None
+        if length > MAX_BODY_BYTES:
+            self._send(413, {"error": f"request body exceeds {MAX_BODY_BYTES} bytes"})
+            return None
         if not length:
             return {}
         raw = self.rfile.read(length)
+        if len(raw) != length:
+            self._send(400, {"error": "incomplete request body"})
+            return None
         try:
             data = json.loads(raw)
         except ValueError:
-            return {}
-        return data if isinstance(data, dict) else {}
+            self._send(400, {"error": "invalid JSON body"})
+            return None
+        if not isinstance(data, dict):
+            self._send(400, {"error": "JSON object required"})
+            return None
+        return data
 
     def log_message(self, fmt, *args):  # quieter access log
         return
@@ -235,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "unauthorized"})
         p = self._route().path
         body = self._body()
+        if body is None:
+            return
         try:
             if p == "/v1/projects":
                 topic = str(body.get("topic") or "").strip()
@@ -333,6 +360,33 @@ def _check_data_dir() -> None:
             "or set CURATOR_UID/CURATOR_GID to match the directory owner.")
 
 
+class Server(ThreadingHTTPServer):
+    """Thread-per-request with a hard concurrency ceiling and clean exit."""
+
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request, client_address) -> None:
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 def main() -> None:
     if not TOKEN and HOST not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit(
@@ -345,7 +399,7 @@ def main() -> None:
     if recovered:
         print(f"[startup] re-queued {recovered} stale job(s)", flush=True)
     WORKER.start()
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server = Server((HOST, PORT), Handler)
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     print(f"curator {__version__} on {HOST}:{PORT}", flush=True)
     try:
