@@ -23,6 +23,11 @@ topic
 LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it
 papers ship with `grade n/a`.
 
+[Quick start](#quick-start) · [Usage](#usage) · [HTTP API](#http-api) ·
+[Configuration](#configuration) · [Deployment](#deployment) · [How it works](#how-it-works) ·
+[Storage](#storage) · [Performance](#performance-and-reliability) · [Tests](#tests) ·
+[Security](#security) · [Limitations](#known-limitations)
+
 ## Quick start
 
 You need Docker with Compose v2, a reachable LDR instance with its login, and an OpenRouter API
@@ -41,8 +46,8 @@ docker compose up -d
 ```
 
 The build tags the image `curator:latest`, which is what the production compose expects.
-`.env.example` already points at OpenRouter with the planner and synthesis models set. Generate
-the token with `openssl rand -hex 24`. If LDR runs in a container rather than on this host, set
+`.env.example` already points at OpenRouter with the planner and synthesis models set. Replace
+the `change-me` token with `openssl rand -hex 24`. If LDR runs in a container rather than on this host, set
 `LDR_BASE` to its reachable address.
 
 Verify the wiring — `/v1/llm/providers` resolves the LDR session and the model endpoint:
@@ -304,7 +309,8 @@ CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.ym
 ```
 
 `deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts
-the stack. Prove the artifact rather than the exit code:
+the stack. The shared-network overlay joins an existing Docker network, so a containerised LDR
+and grader are reachable by service name. Prove the artifact rather than the exit code:
 
 ```bash
 docker exec curator cat /app/VERSION
@@ -362,8 +368,8 @@ $CURATOR_DATA_DIR/
 ```
 
 Reports, papers, failed attempts and cancelled projects are never deleted — every attempt stays
-queryable. Theme and question rows are replaced when a plan is rebuilt (`extend`, re-scope), and
-`paper.vN.md` keeps every published version.
+queryable. Theme and question rows are replaced when the plan is first built; extensions add to
+them, and `paper.vN.md` keeps every published version.
 
 ## Performance and reliability
 
@@ -377,7 +383,7 @@ Measured on an earlier deployment; treat these as scale, not promises:
 | One research question, 27B local | median **6.9 h** (24 runs, p90 13.3 h) |
 | Median report size | ~1,200 words |
 
-The planner prints its own estimate (`basis: hosted model` or `local model`) before research starts.
+The plan includes an estimate (`basis: hosted model` or `local model`) before research starts.
 
 - **One project at a time.** LDR's concurrency is the bottleneck; a second project would contend
   for the same model. The API stays responsive while a job runs.
