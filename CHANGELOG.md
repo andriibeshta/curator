@@ -2,6 +2,11 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.9 — 2026-11-28
+
+`deploy.sh` now persists the released image tag in the remote `.env`; a later manual
+`docker compose up` uses the same image instead of the nonexistent `latest` tag.
+
 ## 0.3.8 — 2026-11-28
 
 Production pre-flight: pinned the Python base-image digest and every Python dependency;

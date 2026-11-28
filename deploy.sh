@@ -36,8 +36,14 @@ if [[ -f docker-compose.shared-network.yml ]]; then
 fi
 
 echo "==> loading and starting"
+# Persist the version in the remote .env: a later manual `docker compose up`
+# must not fall back to the non-existent `latest` tag.
+ssh "$REMOTE" "cd '${REMOTE_DIR}' && touch .env && \
+  if grep -q '^CURATOR_IMAGE=' .env; then \
+    sed -i 's|^CURATOR_IMAGE=.*|CURATOR_IMAGE=${VERSION}|' .env; \
+  else printf '\nCURATOR_IMAGE=${VERSION}\n' >> .env; fi && chmod 600 .env"
 ssh "$REMOTE" "cd '${REMOTE_DIR}' && docker load < /tmp/$(basename "$TARBALL") && \
-  CURATOR_IMAGE='${VERSION}' docker compose ${COMPOSE_FILES} up -d"
+  docker compose ${COMPOSE_FILES} up -d"
 
 echo "==> health"
 for _ in $(seq 1 20); do

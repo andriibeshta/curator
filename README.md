@@ -19,7 +19,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** 0.3.8 — Docker-first, bearer-token API, 54 network-free tests, CI on every push.
+**Status:** 0.3.9 — Docker-first, bearer-token API, 54 network-free tests, CI on every push.
 LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it
 papers ship with `grade n/a`.
 
@@ -233,7 +233,7 @@ name: curator
 services:
   curator:
     build: .
-    image: curator:0.3.8
+    image: curator:0.3.9
     env_file: .env
     environment:
       # --- required: service ---
@@ -306,7 +306,7 @@ If LDR runs in another container or host, add its reachable address, e.g.
 `echo 'LDR_BASE=http://local-deep-research:5000' >> .env`.
 
 To run a prebuilt image instead of building, delete `build: .`, load the tarball that
-`deploy.sh` produces (`docker load -i curator-0.3.8.tar.gz`), then `docker compose up -d`.
+`deploy.sh` produces (`docker load -i curator-0.3.9.tar.gz`), then `docker compose up -d`.
 
 ### Deploying to another host
 
@@ -316,8 +316,10 @@ CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.ym
 ```
 
 `deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts
-the stack. The shared-network overlay joins an existing Docker network, so a containerised LDR
-and grader are reachable by service name. Prove the artifact rather than the exit code:
+the stack. It also pins `CURATOR_IMAGE` in the remote `.env`, so a later `docker compose up`
+uses the same release instead of falling back to `latest`. The shared-network overlay joins an
+existing Docker network, so a containerised LDR and grader are reachable by service name. Prove
+the artifact rather than the exit code:
 
 ```bash
 docker exec curator cat /app/VERSION
