@@ -10,7 +10,7 @@ questions through [Local Deep Research](https://github.com/LearningCircuit/local
 survived.
 
 It is an **editor and scheduler, not a search engine**: LDR does the searching, an optional
-[grader](https://github.com/andriibeshta/grader) does the scoring, and Curator decides what
+[Grader](https://github.com/andriibeshta/grader) does the scoring, and Curator decides what
 deserves a question, what counts as evidence, and how the pieces fit into one argument.
 
 ```
