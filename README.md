@@ -123,9 +123,10 @@ so an early-closing reader exits silently instead of raising `BrokenPipeError`.
 
 ### Agent skill
 
-`skills/curator/` ships a portable caller protocol for agent runtimes: prerequisites, the
-create → wait → approve → wait → paper loop, model flags and failure handling. Copy that
-directory into your agent's skills library, or use the repository as a skill source.
+`skills/curator/` ships a portable caller protocol and a standard-library-only client. It covers
+the create → wait → approve → wait → paper loop, model selection and failure handling without
+requiring this repository or third-party packages. Copy that directory into your agent's skills
+library, or use the repository as a skill source.
 
 ## HTTP API
 
