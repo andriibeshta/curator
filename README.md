@@ -85,13 +85,19 @@ CURATOR_COMPOSE_FILES="-f docker-compose.yml -f docker-compose.shared-network.ym
 
 `deploy.sh` builds the image locally, ships it as a tarball, loads it on the host and restarts the stack. Then prove the artifact rather than the exit code: `docker exec curator cat /app/VERSION` and `curl -sf …/health/ready`.
 
-### Minimal `docker-compose.yml`
+### Minimal `docker-compose.yml` (OpenRouter + LDR)
+
+Curator is an orchestrator, not a model host: it needs an **OpenRouter key** for planning and
+synthesis and a **reachable LDR** for research. The compose file below sets both explicitly.
+Copy it over `docker-compose.yml` in the repository root, create the four-value `.env`, and it
+runs.
 
 ```yaml
 name: curator
 
 services:
   curator:
+    build: .
     image: curator:0.3.7
     restart: unless-stopped
     user: "${CURATOR_UID:-1000}:${CURATOR_GID:-1000}"
@@ -99,10 +105,36 @@ services:
     environment:
       CURATOR_DATA_DIR: /data
       CURATOR_HOST: 0.0.0.0
+      CURATOR_API_TOKEN: ${CURATOR_API_TOKEN:?set CURATOR_API_TOKEN in .env}
+
+      # OpenRouter: required. One key, two models.
+      CURATOR_LLM_PROVIDER: openrouter
+      CURATOR_LLM_BASE: https://openrouter.ai/api/v1
+      CURATOR_LLM_API_KEY: ${CURATOR_LLM_API_KEY:?set CURATOR_LLM_API_KEY to your OpenRouter key in .env}
+      CURATOR_PLANNER_MODEL: ${CURATOR_PLANNER_MODEL:-anthropic/claude-haiku-5.5}
+      CURATOR_SYNTH_MODEL: ${CURATOR_SYNTH_MODEL:-deepseek/deepseek-v4.1-flash-1017}
+      # First entry is primary; append slugs for ordered fallback tiers.
+      CURATOR_LLM_PROVIDER_CHAIN: ${CURATOR_LLM_PROVIDER_CHAIN:-deepseek}
+
+      # LDR: required. host.docker.internal reaches an LDR running on this host;
+      # for a containerised LDR set its service address instead.
+      LDR_BASE: ${LDR_BASE:-http://host.docker.internal:5000}
+      LDR_USER: ${LDR_USER:?set LDR_USER in .env}
+      LDR_PASS: ${LDR_PASS:?set LDR_PASS in .env}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
-      - "9132:9132"
+      - "${CURATOR_BIND_IP:-127.0.0.1}:${CURATOR_PUBLISH_PORT:-9132}:9132"
     volumes:
-      - ./state:/data
+      - "./state:/data"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
     healthcheck:
       test:
         - CMD
@@ -112,21 +144,53 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 ```
+
+`.env` — a token, the OpenRouter key, and the LDR login (replace the three placeholders):
+
+```bash
+cat > .env <<EOF
+CURATOR_API_TOKEN=$(openssl rand -hex 24)
+CURATOR_LLM_API_KEY=sk-or-...
+LDR_USER=curator
+LDR_PASS=...
+EOF
+chmod 600 .env
+```
+
+If LDR runs in another container or host, add its reachable address, e.g.
+`echo 'LDR_BASE=http://local-deep-research:5000' >> .env`.
+
+Run Compose in a shell without exported `CURATOR_*` or `LDR_*` variables: an exported value
+overrides `.env` during interpolation and silently changes the token or endpoint.
 
 Then:
 
 ```bash
 mkdir -p state
-docker load -i curator-0.3.7.tar.gz     # or: docker compose up -d --build
-docker compose up -d
+docker compose up -d --build
 curl -sS http://127.0.0.1:9132/health/ready
+
+TOKEN=$(grep ^CURATOR_API_TOKEN= .env | cut -d= -f2-)
+curl -sS -H "Authorization: Bearer ***" http://127.0.0.1:9132/v1/llm/providers
 ```
 
-For a source build, replace `image: curator:0.3.7` with `build: .` and run
-`docker compose up -d --build`. The repository's full `docker-compose.yml` adds
-read-only root, dropped capabilities, logging limits, and a configurable bind
-address, port and UID/GID.
+`/v1/llm/providers` is the real wiring check: it resolves the LDR session and reports the
+resolved endpoint and models without exposing keys. A `200` with `"key_set": true` under
+`openrouter` means planning, synthesis and research are connected. Any run that cannot reach
+LDR or the model endpoint fails visibly in the project status, not silently.
+
+To run a prebuilt image instead of building, delete `build: .`, load the tarball that
+`deploy.sh` produces (`docker load -i curator-0.3.7.tar.gz`), then `docker compose up -d`.
+The repository's full `docker-compose.yml` is the same stack with the bind address, port and
+UID/GID exposed as variables; `docker-compose.shared-network.yml` joins an existing Docker
+network when LDR and the grader run as sibling containers.
 
 ## Quickstart (fresh install)
 
@@ -134,7 +198,7 @@ address, port and UID/GID.
 git clone https://github.com/andriibeshta/curator.git
 cd curator
 cp .env.example .env
-$EDITOR .env            # LDR url + credentials, LLM base/key/models, API token
+$EDITOR .env            # API token, OpenRouter key, LDR url + credentials
 mkdir -p state
 export CURATOR_UID=$(id -u) CURATOR_GID=$(id -g)   # if you are not UID 1000
 docker compose up -d --build
@@ -239,12 +303,12 @@ Everything is environment-driven; no host-specific defaults.
 | `CURATOR_DATA_DIR` | `./data` | SQLite database and per-project files |
 | `CURATOR_HOST` / `CURATOR_PORT` | `127.0.0.1` / `9132` | listen address and port |
 | `CURATOR_API_TOKEN` | — | bearer token; **required** for non-loopback binds |
-| `LDR_BASE` | `http://127.0.0.1:5000` | LDR instance |
+| `LDR_BASE` | `http://127.0.0.1:5000` | LDR instance; compose defaults to `host.docker.internal` |
 | `LDR_USER` / `LDR_PASS` | — | LDR credentials |
 | `CURATOR_LLM_BASE` | — | OpenAI-compatible base URL, e.g. `https://api.deepseek.com/v1` |
 | `CURATOR_LLM_PROVIDER` | `deepseek` | provider name that `CURATOR_LLM_BASE` represents (`openrouter`, `openai`, …) |
 | `CURATOR_LLM_PROVIDER_CHAIN` | — | ordered provider chain for models of that vendor, primary first; also the whitelist. One entry = primary only |
-| `CURATOR_LLM_API_KEY` | — | key for that endpoint (`DEEPSEEK_*` accepted as aliases) |
+| `CURATOR_LLM_API_KEY` | — | OpenRouter key (or key for any compatible endpoint; `DEEPSEEK_*` accepted as aliases) |
 | `CURATOR_PLANNER_MODEL` | — | model for scoping, planning, extension |
 | `CURATOR_SYNTH_MODEL` | — | model for theme sections and the merge |
 | `GRADER_BASE` / `GRADER_TOKEN` | `http://127.0.0.1:9131` / — | optional grader service |

@@ -11,12 +11,16 @@ services:
       CURATOR_DATA_DIR: /data
       CURATOR_HOST: 0.0.0.0
       CURATOR_PORT: 9132
+      # Reach an LDR running on this host; override for a containerised LDR.
+      LDR_BASE: ${LDR_BASE:-http://host.docker.internal:5000}
     ports:
       # Loopback by default. Set CURATOR_BIND_IP=0.0.0.0 to expose it,
       # and only with CURATOR_API_TOKEN set.
       - "${CURATOR_BIND_IP:-127.0.0.1}:${CURATOR_PUBLISH_PORT:-9132}:9132"
     volumes:
       - "./state:/data"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     read_only: true
     tmpfs:
       - /tmp
