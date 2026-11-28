@@ -2,6 +2,12 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.7 — 2026-11-27
+
+Removed the provider-filter helper script and the `CURATOR_LLM_ALLOW_FALLBACKS` toggle. The
+chain is the whole policy: one entry means primary only, several entries mean those tiers in
+order, and nothing outside the chain can serve.
+
 ## 0.3.6 — 2026-11-27
 
 Provider selection is a single ordered fallback chain (`CURATOR_LLM_PROVIDER_CHAIN`): the first

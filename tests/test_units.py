@@ -152,17 +152,16 @@ class ProviderRoutingTest(unittest.TestCase):
     def test_chain_is_order_and_whitelist(self):
         from curator.llm import provider_routing
         chain = ["deepseek", "pearl-research", "tenstorrent"]
-        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017", chain, True),
-                         {"order": chain, "only": chain, "allow_fallbacks": True})
+        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017", chain),
+                         {"order": chain, "only": chain})
 
-    def test_single_provider_when_fallbacks_disabled(self):
+    def test_single_provider_chain(self):
         from curator.llm import provider_routing
-        chain = ["deepseek", "pearl-research"]
-        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017", chain, False),
-                         {"order": chain, "only": ["deepseek"], "allow_fallbacks": False})
+        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017", ["deepseek"]),
+                         {"order": ["deepseek"], "only": ["deepseek"]})
 
     def test_other_vendors_untouched(self):
         from curator.llm import provider_routing
         self.assertIsNone(provider_routing("anthropic/claude-haiku-5.5",
-                                           ["deepseek", "pearl-research"], True))
-        self.assertIsNone(provider_routing("deepseek/deepseek-v4.1-flash-1017", [], True))
+                                           ["deepseek", "pearl-research"]))
+        self.assertIsNone(provider_routing("deepseek/deepseek-v4.1-flash-1017", []))

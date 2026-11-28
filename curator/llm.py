@@ -12,8 +12,7 @@ class LLMError(RuntimeError):
     pass
 
 
-def provider_routing(model: str, chain: list[str] | None = None,
-                     allow_fallbacks: bool | None = None) -> dict | None:
+def provider_routing(model: str, chain: list[str] | None = None) -> dict | None:
     """Ordered provider chain for models of a matching vendor.
 
     ``chain`` comes from CURATOR_LLM_PROVIDER_CHAIN and is both the try-order and
@@ -22,16 +21,14 @@ def provider_routing(model: str, chain: list[str] | None = None,
     routed when its vendor prefix (``deepseek`` in ``deepseek/...``) appears in
     the chain, so an Anthropic planner is never sent a DeepSeek chain.
     """
-    from .config import LLM_ALLOW_FALLBACKS, LLM_PROVIDER_CHAIN
+    from .config import LLM_PROVIDER_CHAIN
     chain = LLM_PROVIDER_CHAIN if chain is None else chain
-    allow = LLM_ALLOW_FALLBACKS if allow_fallbacks is None else allow_fallbacks
     if not chain:
         return None
     vendor = model.split("/", 1)[0].strip().lower() if "/" in model else ""
     if vendor not in [p.lower() for p in chain]:
         return None
-    allowed = list(chain) if allow else [chain[0]]
-    return {"order": list(chain), "only": allowed, "allow_fallbacks": bool(allow)}
+    return {"order": list(chain), "only": list(chain)}
 
 
 def served_mismatch(requested: str, served: str) -> bool:

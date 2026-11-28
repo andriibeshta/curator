@@ -198,8 +198,7 @@ Everything is environment-driven; no host-specific defaults.
 | `LDR_USER` / `LDR_PASS` | — | LDR credentials |
 | `CURATOR_LLM_BASE` | — | OpenAI-compatible base URL, e.g. `https://api.deepseek.com/v1` |
 | `CURATOR_LLM_PROVIDER` | `deepseek` | provider name that `CURATOR_LLM_BASE` represents (`openrouter`, `openai`, …) |
-| `CURATOR_LLM_PROVIDER_CHAIN` | — | ordered provider chain for models of that vendor, primary first; also the whitelist, e.g. `deepseek,pearl-research` |
-| `CURATOR_LLM_ALLOW_FALLBACKS` | `true` | whether later chain entries may serve when the primary is unavailable |
+| `CURATOR_LLM_PROVIDER_CHAIN` | — | ordered provider chain for models of that vendor, primary first; also the whitelist. One entry = primary only |
 | `CURATOR_LLM_API_KEY` | — | key for that endpoint (`DEEPSEEK_*` accepted as aliases) |
 | `CURATOR_PLANNER_MODEL` | — | model for scoping, planning, extension |
 | `CURATOR_SYNTH_MODEL` | — | model for theme sections and the merge |
