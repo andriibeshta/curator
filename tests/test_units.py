@@ -158,3 +158,12 @@ class ProviderRoutingTest(unittest.TestCase):
                                            ["deepseek"], True))
         self.assertIsNone(provider_routing("deepseek/deepseek-v4.1-flash-1017",
                                            [], True))
+
+    def test_only_and_price(self):
+        from curator.llm import provider_routing
+        got = provider_routing("deepseek/deepseek-v4.1-flash-1017",
+                               order=["deepseek"], allow_fallbacks=True,
+                               only=["deepseek", "pearl-research"],
+                               max_prompt=0.15, max_completion=0.6)
+        self.assertEqual(got["only"], ["deepseek", "pearl-research"])
+        self.assertEqual(got["max_price"], {"prompt": 0.15, "completion": 0.6})

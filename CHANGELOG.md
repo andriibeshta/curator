@@ -2,6 +2,15 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.5 — 2026-11-27
+
+Fallback quality and cost filters: `CURATOR_LLM_PROVIDER_ONLY` (hard whitelist) and
+`CURATOR_LLM_MAX_PRICE_PROMPT` / `_COMPLETION` (USD per million tokens). OpenRouter's
+`quantizations` filter cannot be used here because DeepSeek does not disclose its quantization
+— filtering by `fp8` excludes DeepSeek itself. `scripts/refresh_provider_filter.py` derives the
+whitelist from live endpoint data: same quantization floor (fp8 when the reference is unknown)
+and never above the reference provider's price.
+
 ## 0.3.4 — 2026-11-27
 
 OpenRouter provider preference: `CURATOR_LLM_PROVIDER_ORDER` (e.g. `deepseek`) asks OpenRouter

@@ -13,22 +13,35 @@ class LLMError(RuntimeError):
 
 
 def provider_routing(model: str, order: list[str] | None = None,
-                     allow_fallbacks: bool | None = None) -> dict | None:
+                     allow_fallbacks: bool | None = None,
+                     only: list[str] | None = None,
+                     max_prompt: float | None = None,
+                     max_completion: float | None = None) -> dict | None:
     """OpenRouter provider preference for models of a matching vendor.
 
     ``order`` comes from CURATOR_LLM_PROVIDER_ORDER; a model is only routed when
     its vendor prefix (``deepseek`` in ``deepseek/...``) appears in the list, so
     an Anthropic planner is never sent a DeepSeek-only preference.
     """
-    from .config import LLM_ALLOW_FALLBACKS, LLM_PROVIDER_ORDER
+    from .config import (LLM_ALLOW_FALLBACKS, LLM_MAX_PRICE_COMPLETION,
+                         LLM_MAX_PRICE_PROMPT, LLM_PROVIDER_ONLY, LLM_PROVIDER_ORDER)
     order = LLM_PROVIDER_ORDER if order is None else order
     allow = LLM_ALLOW_FALLBACKS if allow_fallbacks is None else allow_fallbacks
+    only = LLM_PROVIDER_ONLY if only is None else only
+    max_prompt = LLM_MAX_PRICE_PROMPT if max_prompt is None else max_prompt
+    max_completion = LLM_MAX_PRICE_COMPLETION if max_completion is None else max_completion
     if not order:
         return None
     vendor = model.split("/", 1)[0].strip().lower() if "/" in model else ""
     if vendor not in [p.lower() for p in order]:
         return None
-    return {"order": list(order), "allow_fallbacks": bool(allow)}
+    routing: dict = {"order": list(order), "allow_fallbacks": bool(allow)}
+    if only:
+        routing["only"] = list(only)
+    if max_prompt is not None and max_completion is not None:
+        routing["max_price"] = {"prompt": float(max_prompt),
+                                "completion": float(max_completion)}
+    return routing
 
 
 def served_mismatch(requested: str, served: str) -> bool:

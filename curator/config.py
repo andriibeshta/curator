@@ -139,6 +139,23 @@ LLM_PROVIDER_ORDER = [p.strip() for p in
 LLM_ALLOW_FALLBACKS = os.environ.get("CURATOR_LLM_ALLOW_FALLBACKS", "true").lower() \
     not in ("0", "false", "no", "off")
 
+# Optional hard whitelist and price ceiling for fallbacks. OpenRouter applies
+# `only` before `order`, so the primary provider must be listed here too.
+LLM_PROVIDER_ONLY = [p.strip() for p in
+                     os.environ.get("CURATOR_LLM_PROVIDER_ONLY", "").split(",") if p.strip()]
+
+
+def _optional_float(name: str) -> float | None:
+    raw = os.environ.get(name, "").strip()
+    try:
+        return float(raw) if raw else None
+    except ValueError:
+        return None
+
+
+LLM_MAX_PRICE_PROMPT = _optional_float("CURATOR_LLM_MAX_PRICE_PROMPT")
+LLM_MAX_PRICE_COMPLETION = _optional_float("CURATOR_LLM_MAX_PRICE_COMPLETION")
+
 MAX_THEMES = _int("CURATOR_MAX_THEMES", 6)
 MAX_QUESTIONS = _int("CURATOR_MAX_QUESTIONS", 12)
 MAX_DEEP = _int("CURATOR_MAX_DEEP", 4)
