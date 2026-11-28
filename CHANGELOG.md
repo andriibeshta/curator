@@ -2,6 +2,14 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.6 — 2026-11-27
+
+Provider selection is a single ordered fallback chain (`CURATOR_LLM_PROVIDER_CHAIN`): the first
+entry is primary, each next entry is one tier down, and the chain is also the whitelist, so no
+provider outside it can serve. Removes `CURATOR_LLM_PROVIDER_ONLY` and the `CURATOR_LLM_MAX_PRICE_*`
+price caps; the chain is explicit policy instead of a derived price filter.
+`scripts/refresh_provider_filter.py` now suggests a chain from live endpoint data.
+
 ## 0.3.5 — 2026-11-27
 
 Fallback quality and cost filters: `CURATOR_LLM_PROVIDER_ONLY` (hard whitelist) and

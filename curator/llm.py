@@ -12,36 +12,26 @@ class LLMError(RuntimeError):
     pass
 
 
-def provider_routing(model: str, order: list[str] | None = None,
-                     allow_fallbacks: bool | None = None,
-                     only: list[str] | None = None,
-                     max_prompt: float | None = None,
-                     max_completion: float | None = None) -> dict | None:
-    """OpenRouter provider preference for models of a matching vendor.
+def provider_routing(model: str, chain: list[str] | None = None,
+                     allow_fallbacks: bool | None = None) -> dict | None:
+    """Ordered provider chain for models of a matching vendor.
 
-    ``order`` comes from CURATOR_LLM_PROVIDER_ORDER; a model is only routed when
-    its vendor prefix (``deepseek`` in ``deepseek/...``) appears in the list, so
-    an Anthropic planner is never sent a DeepSeek-only preference.
+    ``chain`` comes from CURATOR_LLM_PROVIDER_CHAIN and is both the try-order and
+    the whitelist: the first provider is primary, each next one is the next
+    fallback tier, and nothing outside the chain may serve. A model is only
+    routed when its vendor prefix (``deepseek`` in ``deepseek/...``) appears in
+    the chain, so an Anthropic planner is never sent a DeepSeek chain.
     """
-    from .config import (LLM_ALLOW_FALLBACKS, LLM_MAX_PRICE_COMPLETION,
-                         LLM_MAX_PRICE_PROMPT, LLM_PROVIDER_ONLY, LLM_PROVIDER_ORDER)
-    order = LLM_PROVIDER_ORDER if order is None else order
+    from .config import LLM_ALLOW_FALLBACKS, LLM_PROVIDER_CHAIN
+    chain = LLM_PROVIDER_CHAIN if chain is None else chain
     allow = LLM_ALLOW_FALLBACKS if allow_fallbacks is None else allow_fallbacks
-    only = LLM_PROVIDER_ONLY if only is None else only
-    max_prompt = LLM_MAX_PRICE_PROMPT if max_prompt is None else max_prompt
-    max_completion = LLM_MAX_PRICE_COMPLETION if max_completion is None else max_completion
-    if not order:
+    if not chain:
         return None
     vendor = model.split("/", 1)[0].strip().lower() if "/" in model else ""
-    if vendor not in [p.lower() for p in order]:
+    if vendor not in [p.lower() for p in chain]:
         return None
-    routing: dict = {"order": list(order), "allow_fallbacks": bool(allow)}
-    if only:
-        routing["only"] = list(only)
-    if max_prompt is not None and max_completion is not None:
-        routing["max_price"] = {"prompt": float(max_prompt),
-                                "completion": float(max_completion)}
-    return routing
+    allowed = list(chain) if allow else [chain[0]]
+    return {"order": list(chain), "only": allowed, "allow_fallbacks": bool(allow)}
 
 
 def served_mismatch(requested: str, served: str) -> bool:

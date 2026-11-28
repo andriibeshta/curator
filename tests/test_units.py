@@ -149,21 +149,20 @@ class ServedModelTest(unittest.TestCase):
 
 
 class ProviderRoutingTest(unittest.TestCase):
-    def test_routes_matching_vendor_only(self):
+    def test_chain_is_order_and_whitelist(self):
         from curator.llm import provider_routing
-        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017",
-                                          ["deepseek"], True),
-                         {"order": ["deepseek"], "allow_fallbacks": True})
-        self.assertIsNone(provider_routing("anthropic/claude-haiku-5.5",
-                                           ["deepseek"], True))
-        self.assertIsNone(provider_routing("deepseek/deepseek-v4.1-flash-1017",
-                                           [], True))
+        chain = ["deepseek", "pearl-research", "tenstorrent"]
+        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017", chain, True),
+                         {"order": chain, "only": chain, "allow_fallbacks": True})
 
-    def test_only_and_price(self):
+    def test_single_provider_when_fallbacks_disabled(self):
         from curator.llm import provider_routing
-        got = provider_routing("deepseek/deepseek-v4.1-flash-1017",
-                               order=["deepseek"], allow_fallbacks=True,
-                               only=["deepseek", "pearl-research"],
-                               max_prompt=0.15, max_completion=0.6)
-        self.assertEqual(got["only"], ["deepseek", "pearl-research"])
-        self.assertEqual(got["max_price"], {"prompt": 0.15, "completion": 0.6})
+        chain = ["deepseek", "pearl-research"]
+        self.assertEqual(provider_routing("deepseek/deepseek-v4.1-flash-1017", chain, False),
+                         {"order": chain, "only": ["deepseek"], "allow_fallbacks": False})
+
+    def test_other_vendors_untouched(self):
+        from curator.llm import provider_routing
+        self.assertIsNone(provider_routing("anthropic/claude-haiku-5.5",
+                                           ["deepseek", "pearl-research"], True))
+        self.assertIsNone(provider_routing("deepseek/deepseek-v4.1-flash-1017", [], True))
