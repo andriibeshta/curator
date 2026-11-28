@@ -2,6 +2,12 @@
 
 Released versions, newest first. Tags mark released images.
 
+## 0.3.3 — 2026-11-27
+
+Provider model drift is now visible: if the endpoint serves a model other than the requested
+id, the worker logs `requested <id>, provider served <id>`. Pinning a dated snapshot remains
+the fix; this makes a routing alias impossible to miss.
+
 ## 0.3.2 — 2026-11-27
 
 Client CLI restores the SIGPIPE default: `status | head` (and any early-closing reader) exits

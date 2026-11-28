@@ -136,3 +136,13 @@ class EstimateProfileTest(unittest.TestCase):
     def test_modules_import(self):
         import curator.pipeline  # noqa: F401
         import curator.synthesis  # noqa: F401
+
+
+class ServedModelTest(unittest.TestCase):
+    def test_alias_drift_detected(self):
+        from curator.llm import served_mismatch
+        self.assertTrue(served_mismatch("deepseek/deepseek-v4.1-flash-1017",
+                                        "deepseek/deepseek-v4.1-flash"))
+        self.assertFalse(served_mismatch("deepseek/deepseek-v4.1-flash-1017",
+                                         "deepseek/deepseek-v4.1-flash-1017"))
+        self.assertFalse(served_mismatch("m", ""))

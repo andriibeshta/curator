@@ -12,6 +12,15 @@ class LLMError(RuntimeError):
     pass
 
 
+def served_mismatch(requested: str, served: str) -> bool:
+    """True when a provider served a different model than the one requested.
+
+    OpenRouter aliases can route to several snapshots; pinning a dated id avoids
+    it, and this check makes any remaining drift visible in the worker log.
+    """
+    return bool(served) and served != requested
+
+
 class LLM:
     def __init__(self, base: str, api_key: str, model: str, timeout: float = 300.0) -> None:
         self.base = base.rstrip("/")
@@ -59,6 +68,9 @@ class LLM:
             if choice.get("finish_reason") == "length":
                 raise LLMError(
                     f"LLM output truncated at max_tokens={max_tokens} (model {self.model})")
+            served = str(body.get("model") or "")
+            if served_mismatch(self.model, served):
+                print(f"[llm] requested {self.model}, provider served {served}", flush=True)
             if not content or not content.strip():
                 last = "empty completion"
                 time.sleep(2 * (i + 1))
