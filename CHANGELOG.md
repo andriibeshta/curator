@@ -2,6 +2,13 @@
 
 Version history, newest first. Tags mark released images.
 
+## 0.3.11 — 2026-11-29
+
+- Manual `POST /v1/projects/{id}/research` now requeues every gap/failed question even after
+  the automatic retry budget is exhausted. Automatic stage retries still respect
+  `CURATOR_RETRY_ON_LOW_GRADE`; this only changes the explicit human recovery action.
+- The README documents the distinction between automatic retries and explicit re-research.
+
 ## 0.3.10 — 2026-11-28
 
 Research and publication state are now consistent across failure, restart and cancellation:

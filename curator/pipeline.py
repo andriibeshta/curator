@@ -294,13 +294,18 @@ def apply_plan(project_id: str, plan: dict) -> None:
 # Stage: research
 # ---------------------------------------------------------------------------
 
-def requeue_failed(project_id: str) -> int:
-    """Put gap/failed questions with retry budget left back into the queue."""
+def requeue_failed(project_id: str, *, force: bool = False) -> int:
+    """Put gap/failed questions with retry budget left back into the queue.
+
+    ``force`` is for an explicit human re-research action: it ignores the
+    automatic retry budget, which otherwise prevents a project whose questions
+    already used both attempts from ever being resumed.
+    """
     n = 0
     for q in db.list_questions(project_id):
         if q["status"] not in ("gap", "failed"):
             continue
-        if len(_runs_for(project_id, q["qid"])) <= RETRY_ON_LOW_GRADE:
+        if force or len(_runs_for(project_id, q["qid"])) <= RETRY_ON_LOW_GRADE:
             _queue_retry(project_id, q["qid"], escalate=False)
             n += 1
     return n

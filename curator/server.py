@@ -332,7 +332,7 @@ class Handler(BaseHTTPRequestHandler):
                 if action == "research":
                     if db.has_active_job(project_id) or project["status"] not in ("partial", "failed"):
                         return self._send(409, {"error": f"cannot re-research while {project['status']}"})
-                    requeued = pipeline.requeue_failed(project_id)
+                    requeued = pipeline.requeue_failed(project_id, force=True)
                     job_id = db.add_job(project_id, "research")
                     WORKER.submit(job_id)
                     db.update_project(project_id, status="researching",

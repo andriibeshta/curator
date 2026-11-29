@@ -23,7 +23,7 @@ topic
   -> publish   versioned markdown paper + evidence appendix
 ```
 
-**Status:** 0.3.10 — Docker-first, bearer-token API, 127 network-free tests, CI on every push.
+**Status:** 0.3.11 — Docker-first, bearer-token API, 127 network-free tests, CI on every push.
 LDR and one OpenAI-compatible LLM endpoint are required; the grader is optional — without it
 papers ship with `grade n/a`.
 
@@ -94,7 +94,7 @@ The annotated compose, optional settings and prebuilt-image path are in
 | `approve prj_…` | approve the plan and start research |
 | `paper prj_… --out paper.md` | write the current version to disk |
 | `extend prj_… "instruction"` | revise the plan and produce `v2`; only the delta is researched |
-| `research prj_…` | requeue failed or missing questions |
+| `research prj_…` | explicitly requeue gaps/failed questions (ignores the automatic retry budget) |
 | `synthesize prj_…` | rebuild the paper from current evidence |
 | `cancel prj_…` | stop an active project |
 | `list` | list projects |
@@ -144,7 +144,7 @@ Bearer `CURATOR_API_TOKEN` on every route except `/health/live` and `/health/rea
 | `GET` | `/v1/projects/{id}/wait?timeout=240&after=…` | long-poll until something changes |
 | `POST` | `/v1/projects/{id}/approve` | approve the plan, start research |
 | `POST` | `/v1/projects/{id}/extend` | `{instruction}` → add/deepen/retire questions |
-| `POST` | `/v1/projects/{id}/research` | requeue failed or missing questions |
+| `POST` | `/v1/projects/{id}/research` | explicitly requeue gaps/failed questions |
 | `POST` | `/v1/projects/{id}/synthesize` | rebuild the paper from current evidence |
 | `POST` | `/v1/projects/{id}/cancel` | stop the project |
 | `GET` | `/v1/projects/{id}/paper?version=N` | markdown, metadata and path |
@@ -237,7 +237,7 @@ name: curator
 services:
   curator:
     build: .
-    image: curator:0.3.10
+    image: curator:0.3.11
     env_file: .env
     environment:
       # --- required: service ---
@@ -310,7 +310,7 @@ If LDR runs in another container or host, add its reachable address, e.g.
 `echo 'LDR_BASE=http://local-deep-research:5000' >> .env`.
 
 To run a prebuilt image instead of building, delete `build: .`, load the tarball that
-`deploy.sh` produces (`docker load -i curator-0.3.10.tar.gz`), then `docker compose up -d`.
+`deploy.sh` produces (`docker load -i curator-0.3.11.tar.gz`), then `docker compose up -d`.
 
 ### Deploying to another host
 
